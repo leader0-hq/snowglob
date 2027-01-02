@@ -1,0 +1,14 @@
+target: storage_wal
+A record of the log that names more bytes than there are.
+
+--- a/crates/storage/src/wal.rs
++++ b/crates/storage/src/wal.rs
+@@ -206,7 +206,7 @@
+     if len == 0 || len > MAX_RECORD {
+         return None;
+     }
+-    let body = b.get(HEADER..HEADER + len)?;
++    let body = &b[HEADER..HEADER + len];
+     (crc32c(crc32c(0, &pos.to_le_bytes()), body) == crc).then_some(body)
+ }
+ pub fn sync_dir(p: &Path) -> io::Result<()> {

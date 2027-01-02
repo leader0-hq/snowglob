@@ -105,26 +105,68 @@ struct Head {
 /// Two of these say two things, and whoever is in front of us might have read the other one.
 const ONCE: [&str; 4] = ["authorization", "cookie", "host", "origin"];
 
-fn token(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+fn token(s: &[u8]) -> bool {
+    !s.is_empty() && s.iter().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(c))
+}
+
+// The parts of a head that say where something begins and ends. They are written out, so that the proofs below can follow them: the
+// searches of the standard library are more than Kani gets through.
+
+/// Where the empty line of a head begins, which is not in the first `seen` bytes.
+fn end_of_head(b: &[u8], seen: usize) -> Option<usize> {
+    let from = seen.saturating_sub(3);
+    b[from..].windows(4).position(|w| w == b"\r\n\r\n").map(|p| from + p)
+}
+/// How long the line is that `b` begins with, if it has an end.
+fn end_of_line(b: &[u8]) -> Option<usize> {
+    b.windows(2).position(|w| w == b"\r\n")
+}
+/// Where the name of a header's line ends, and where its value begins and ends. Rejecting odd names, folding and control bytes keeps
+/// us and any proxy in agreement.
+fn field(line: &[u8]) -> Option<(usize, usize, usize)> {
+    let blank = |c: u8| c == b' ' || c == b'\t';
+    let colon = line.iter().position(|c| *c == b':')?;
+    let (mut from, mut to) = (colon + 1, line.len());
+    if !token(&line[..colon]) || line[from..].iter().any(|c| (*c < 0x20 && *c != b'\t') || *c == 0x7f) {
+        return None;
+    }
+    while from < to && blank(line[from]) {
+        from += 1;
+    }
+    while from < to && blank(line[to - 1]) {
+        to -= 1;
+    }
+    Some((colon, from, to))
+}
+/// The number of a `Content-Length`: up to 15 digits and nothing else.
+fn length(v: &[u8]) -> Option<usize> {
+    if v.is_empty() || v.len() > 15 {
+        return None;
+    }
+    v.iter().try_fold(0, |n, c| c.is_ascii_digit().then(|| n * 10 + (c - b'0') as usize))
 }
 
 /// The first `seen` bytes were there at the last attempt.
 fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
-    let from = seen.saturating_sub(3);
-    let Some(end) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n").map(|p| from + p) else {
+    let Some(end) = end_of_head(buf, seen) else {
         return if buf.len() > MAX_HEAD { Err(Bad(431, "request header too large")) } else { Ok(None) };
     };
     if end > MAX_HEAD {
         return Err(Bad(431, "request header too large"));
     }
     let text = std::str::from_utf8(&buf[..end]).map_err(|_| Bad(400, "header is not UTF-8"))?;
-    let mut lines = text.split("\r\n");
+    let mut left = Some(text);
+    let mut lines = std::iter::from_fn(|| {
+        let text = left.take()?;
+        let Some(at) = end_of_line(text.as_bytes()) else { return Some(text) };
+        left = Some(&text[at + 2..]);
+        Some(&text[..at])
+    });
     let mut first = lines.next().unwrap_or("").split(' ');
     let (Some(method), Some(target), Some(version), None) = (first.next(), first.next(), first.next(), first.next()) else {
         return Err(Bad(400, "malformed request line"));
     };
-    if !token(method) || !target.starts_with('/') || target.bytes().any(|c| c <= 0x20 || c == 0x7f) {
+    if !token(method.as_bytes()) || !target.starts_with('/') || target.bytes().any(|c| c <= 0x20 || c == 0x7f) {
         return Err(Bad(400, "malformed request line"));
     }
     let mut keep = match version {
@@ -142,19 +184,15 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
     };
     let (mut len, mut chunked, mut expect) = (None, false, false);
     for l in lines {
-        let (k, v) = l.split_once(':').ok_or(Bad(400, "malformed header"))?;
-        // Rejecting odd names, folding and control bytes keeps us and any proxy in agreement.
-        if !token(k) || v.bytes().any(|c| (c < 0x20 && c != b'\t') || c == 0x7f) || req.headers.len() >= MAX_HEADERS {
-            return Err(Bad(400, "malformed header"));
-        }
-        let (k, v) = (k.to_ascii_lowercase(), v.trim_matches(|c| c == ' ' || c == '\t'));
+        let found = field(l.as_bytes()).filter(|_| req.headers.len() < MAX_HEADERS);
+        let (colon, from, to) = found.ok_or(Bad(400, "malformed header"))?;
+        let (k, v) = (l[..colon].to_ascii_lowercase(), &l[from..to]);
         match k.as_str() {
             "content-length" => {
-                let ok = !v.is_empty() && v.len() < 16 && v.bytes().all(|c| c.is_ascii_digit());
-                if !ok || len.is_some() {
+                if len.is_some() {
                     return Err(Bad(400, "bad Content-Length"));
                 }
-                len = v.parse().ok();
+                len = Some(length(v.as_bytes()).ok_or(Bad(400, "bad Content-Length"))?);
             }
             "transfer-encoding" => {
                 if version == "HTTP/1.0" || chunked || !v.eq_ignore_ascii_case("chunked") {
@@ -1264,6 +1302,182 @@ mod tests {
             assert!(n <= 1, "asked {n} times for {} bytes", body.len());
         }
     }
+    /// What a reader takes a request for: the request, and the key or cookie that says whose it is.
+    #[derive(Debug, PartialEq)]
+    struct Taken(Request, Option<String>);
+    fn taken(mut r: Request, token: Option<String>) -> Taken {
+        use crate::auth::{shown, signs_in, Shown};
+        let shown = match shown(&r) {
+            _ if signs_in(&r) => token.map(|t| format!("signs in with {t}")),
+            Some(Shown::Key(k)) => Some(format!("key {k}")),
+            Some(Shown::Cookie(c)) => Some(format!("cookie {c}")),
+            None => None,
+        };
+        // The front hands on the bytes and reads the body of a sign-in alone.
+        if !signs_in(&r) {
+            r.body = vec![];
+        }
+        Taken(r, shown)
+    }
+    /// The front, which sees what has come so far without taking it.
+    fn front(b: &[u8]) -> Result<Taken, &'static str> {
+        match inspect(&b[..b.len().min(PEEK)]) {
+            First::Ready(r) => {
+                let token = J::parse(&r.body).ok().and_then(|b| crate::api::console::token(&b).map(String::from));
+                Ok(taken(r, token))
+            }
+            First::Wait { .. } => Err("waits"),
+            First::TooLarge => Err("too large"),
+            First::Malformed => Err("malformed"),
+        }
+    }
+    /// The worker, which reads the same bytes again from the connection, `step` at a time. Nobody has a key that would allow a large body.
+    fn worker(b: &[u8], step: usize) -> Option<Taken> {
+        let mut c = conn(Fake { input: b.into(), at: 0, step, out: vec![], room: usize::MAX }, Default::default());
+        let r = c.next(&|_, _| Err((401, "no".into()))).ok()??;
+        // What it refuses to sign in has no key for it.
+        let token = crate::api::console::login(&r.body).ok().flatten();
+        Some(taken(r, token))
+    }
+    /// Requests put together from parts, most of them good, then damaged at up to two places. The same ones each time.
+    struct Requests(u64);
+    impl Requests {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as usize % n
+        }
+        fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+            of[self.below(of.len())]
+        }
+        fn next(&mut self) -> Vec<u8> {
+            let login = self.below(2) == 0;
+            let target = if login {
+                self.one(&["/api/console/login", "/api/console/login?x=1", "/api/console/log%69n", "/api/console%2flogin"])
+            } else {
+                self.one(&["/", "/v1/sessions", "/a%20b?c=d", "/api/console/me"])
+            };
+            let method = if login { "POST" } else { self.one(&["GET", "POST", "HEAD"]) };
+            let mut b =
+                format!("{method} {target} {}\r\nHost: x\r\n", self.one(&["HTTP/1.1", "HTTP/1.1", "HTTP/1.1", "HTTP/1.0"])).into_bytes();
+            for _ in 0..self.below(4) {
+                b.extend(
+                    self.one(&[
+                        "Authorization: Bearer sg_1\r\n",
+                        "authorization:bearer  sg_2 \r\n",
+                        "Authorization: Basic sg_3\r\n",
+                        "Cookie: snowglob_session=a~1~2\r\n",
+                        "Cookie: x=y; mote_session=b~1~2; snowglob_session=c~1~2\r\n",
+                        "Cookie: mote_session=d~1~2\r\n",
+                        "Connection: close\r\n",
+                        "X: y\r\n",
+                    ])
+                    .bytes(),
+                );
+            }
+            let body = self.one(&[
+                "{\"token\":\"sg_1\"}",
+                "{\"token\":\"sg_1\",\"token\":\"sg_2\"}",
+                "{\"token\":\"sg_1\",\"more\":1}",
+                "{\"t\\u006fken\":\"sg_3\"}",
+                "{\"token\":4}",
+                "",
+            ]);
+            match self.below(3) {
+                0 => b.extend(format!("Content-Length: {}\r\n\r\n{body}", body.len()).bytes()),
+                1 => {
+                    let (one, two) = body.split_at(body.len() / 2);
+                    b.extend(b"Transfer-Encoding: chunked\r\n\r\n");
+                    for p in [one, two].iter().filter(|p| !p.is_empty()) {
+                        b.extend(format!("{:x}{}\r\n{p}\r\n", p.len(), self.one(&["", ";a=b", " ;a"])).bytes());
+                    }
+                    b.extend(b"0\r\n\r\n");
+                }
+                _ => b.extend(b"\r\n"),
+            }
+            if self.below(3) == 0 {
+                b.extend(b"GET /next HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sg_9\r\n\r\n");
+            }
+            for _ in 0..self.below(3) {
+                let (at, to) = (self.below(b.len()), self.below(b.len() + 1));
+                match self.below(6) {
+                    0 => b[at] ^= 1 << self.below(8),
+                    1 if b.len() > 1 => drop(b.remove(at)),
+                    1 => {}
+                    2 => b.truncate(at.max(1)),
+                    3 => drop(b.splice(at..at, b"\r\n".iter().copied())),
+                    4 => drop(b.splice(at..at, self.one(&["\n", "\r", " ", "\t", ":", ";", "\0", "%2f", "0", "\u{e9}"]).bytes())),
+                    _ => {
+                        // A part once more, somewhere else.
+                        let part = b[at..b.len().min(at + 40)].to_vec();
+                        drop(b.splice(to..to, part));
+                    }
+                }
+            }
+            b
+        }
+    }
+    /// How `look` and the worker differ about a request of which `cut` bytes had come when `look` saw it, if they do.
+    fn differ(look: impl Fn(&[u8]) -> Result<Taken, &'static str>, b: &[u8], cut: usize, step: usize) -> Option<String> {
+        let (theirs, early, late) = (worker(b, step), look(&b[..cut]), look(b));
+        let what = match (&theirs, &early, &late) {
+            // What the front chose the tenant by, be it early or late, is what the worker finds.
+            (Some(w), Ok(f), _) | (Some(w), _, Ok(f)) if w.0 != f.0 => "another request",
+            (Some(w), Ok(f), _) | (Some(w), _, Ok(f)) if w.1 != f.1 && w.1.is_some() => "another key",
+            (Some(_), _, Err(_)) => "one that the front doesn't see",
+            // More bytes change nothing of what was seen.
+            (_, Ok(a), Ok(b)) if a != b => "another one with more bytes",
+            (_, Ok(_), Err(_)) => "none with more bytes",
+            _ => return None,
+        };
+        Some(format!("{what}: {:?}\nworker {theirs:?}\nfront {early:?} of {cut} bytes, {late:?} of all", String::from_utf8_lossy(b)))
+    }
+    /// The front chooses a tenant by what it reads of a request, and the tenant's worker reads the same bytes again. They must find
+    /// the same request and the same key or cookie in them, however the bytes come, or a request would reach one tenant with the key
+    /// of another. The controls are fronts that read for themselves, each a little differently: the same requests must show it.
+    #[test]
+    fn the_front_and_the_worker_read_the_same_request() {
+        let does_not_wait = |b: &[u8]| {
+            let r = first(&b[..b.len().min(PEEK)]).ok_or("malformed")?.0;
+            let token = J::parse(&r.body).ok().and_then(|b| crate::api::console::token(&b).map(String::from));
+            Ok(taken(r, token))
+        };
+        let first_cookie = |b: &[u8]| {
+            let mut t = front(b)?;
+            if let Some(c) = t.0.header("cookie").filter(|_| t.1.as_ref().is_some_and(|k| k.starts_with("cookie "))) {
+                t.1 = c.split(';').find_map(|c| c.split_once("_session=")).map(|(_, v)| format!("cookie {v}"));
+            }
+            Ok(t)
+        };
+        let first_token = |b: &[u8]| {
+            let mut t = front(b)?;
+            if t.1.as_ref().is_some_and(|k| k.starts_with("signs in ")) {
+                let body = String::from_utf8_lossy(&t.0.body).into_owned();
+                t.1 = body.split('"').nth(3).map(|k| format!("signs in with {k}"));
+            }
+            Ok(t)
+        };
+        let (mut rng, mut noticed, mut seen) = (Requests(0x9e37_79b9_7f4a_7c15), [0; 3], [0; 4]);
+        for _ in 0..40_000 {
+            let b = rng.next();
+            let (cut, step) = (rng.below(b.len() + 1), [1, 7, usize::MAX][rng.below(3)]);
+            if let Some(d) = differ(front, &b, cut, step) {
+                panic!("{d}");
+            }
+            noticed[0] += differ(does_not_wait, &b, cut, step).is_some() as u32;
+            noticed[1] += differ(first_cookie, &b, cut, step).is_some() as u32;
+            noticed[2] += differ(first_token, &b, cut, step).is_some() as u32;
+            match worker(&b, step) {
+                None => seen[0] += 1,
+                Some(Taken(_, None)) => {}
+                Some(Taken(_, Some(k))) => seen[1 + ["key ", "cookie ", "signs in "].iter().position(|w| k.starts_with(w)).unwrap()] += 1,
+            }
+        }
+        println!("refused, keys, cookies, sign-ins {seen:?}; noticed of the controls {noticed:?}");
+        assert!(seen.iter().all(|n| *n > 1000), "too few of a kind: {seen:?}");
+        assert!(noticed.iter().all(|n| *n > 50), "the controls: {noticed:?}");
+    }
     #[test]
     fn framing_does_not_depend_on_segmentation() {
         let t = b"GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /c HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcPUT /d HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\nGET /e HTTP/1.0\r\n\r\nGET /never HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -1456,5 +1670,93 @@ mod tests {
         let o = talk(empty, usize::MAX);
         assert!(!o.contains("100 Continue"), "spurious 100 Continue on empty body: {o}");
         assert!(o.starts_with("HTTP/1.1 200 OK\r\n") && o.ends_with("POST /api/console/login [0]"), "{o}");
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    /// A head has ended exactly if it has an empty line, and there is where the first one begins, however much was looked at before.
+    #[kani::proof]
+    #[kani::unwind(26)]
+    fn a_head_ends_at_its_first_empty_line() {
+        let b: [u8; 24] = kani::any();
+        let (n, seen): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(n <= b.len() && seen <= n);
+        let b = &b[..n];
+        let end = (0..n.saturating_sub(3)).find(|&i| b[i..i + 4] == *b"\r\n\r\n");
+        kani::assume(end.is_none_or(|e| e + 4 > seen));
+        assert!(end_of_head(b, seen) == end);
+        kani::cover!(end.is_some_and(|e| e + 4 == n && seen + 1 == n));
+        kani::cover!(end.is_none() && n == 24);
+    }
+    /// A line goes up to the first CR LF. A CR or an LF alone ends none.
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn a_line_ends_at_its_first_cr_lf() {
+        let b: [u8; 16] = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= b.len());
+        let b = &b[..n];
+        assert!(end_of_line(b) == (1..n).find(|&i| b[i - 1] == b'\r' && b[i] == b'\n').map(|i| i - 1));
+        kani::cover!(end_of_line(b) == Some(14));
+        kani::cover!(end_of_line(b).is_none() && n == 16);
+    }
+    /// A header is a name of allowed characters right before the first colon, and what follows without the spaces and tabs around it.
+    /// With a control character anywhere, a CR or LF alone too, it is none.
+    #[kani::proof]
+    #[kani::unwind(17)]
+    fn a_header_is_a_name_and_a_value() {
+        let b: [u8; 10] = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= b.len());
+        let b = &b[..n];
+        let blank = |c: u8| c == b' ' || c == b'\t';
+        let odd = |c: u8| c < 0x20 && c != b'\t' || c == 0x7f;
+        // RFC 9110, 5.6.2: what can be seen, without the delimiters.
+        let plain = |c: u8| {
+            c > b' ' && c < 0x7f && !matches!(c, b'"' | b'(' | b')' | b',' | b'/' | b':'..=b'@' | b'[' | b'\\' | b']' | b'{' | b'}')
+        };
+        let (i, j): (usize, usize) = (kani::any(), kani::any());
+        match field(b) {
+            Some((colon, from, to)) => {
+                assert!(0 < colon && colon < from && from <= to && to <= n && b[colon] == b':');
+                // Each byte by its place.
+                kani::assume(i < n);
+                assert!(!odd(b[i]));
+                assert!(i >= colon || plain(b[i]));
+                assert!(!(colon < i && i < from || to <= i) || blank(b[i]));
+                assert!(from == to || !blank(b[from]) && !blank(b[to - 1]));
+                kani::cover!(from == colon + 3 && to == from + 2 && n == to + 2);
+                kani::cover!(from == to);
+            }
+            None => {
+                // No name before a colon, or something odd: for no place can it be a colon with a good name and nothing odd around.
+                kani::assume(j > 0 && j < n && b[j] == b':');
+                let named = (0..j).all(|i| plain(b[i]));
+                assert!(!named || (j..n).any(|i| odd(b[i])));
+            }
+        }
+    }
+    /// A length has 1 to 15 digits and nothing else.
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn a_length_is_made_of_digits() {
+        let b: [u8; 17] = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= b.len());
+        assert!(length(&b[..n]).is_some() == (n > 0 && n < 16 && b[..n].iter().all(|c| matches!(c, b'0'..=b'9'))));
+        kani::cover!(length(&b[..n]).is_some() && n == 15);
+    }
+    /// It is the number that they say: each digit counts ten times the one behind it.
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn a_length_is_the_number_of_its_digits() {
+        let b: [u8; 5] = kani::any();
+        if let Some(l) = length(&b) {
+            let d = |i: usize| (b[i] - b'0') as usize;
+            assert!(l == d(0) * 10000 + d(1) * 1000 + d(2) * 100 + d(3) * 10 + d(4));
+            kani::cover!(l == 65535);
+        }
     }
 }

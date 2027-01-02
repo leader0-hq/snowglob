@@ -141,7 +141,8 @@ acknowledged work; availability.
   admission: what a copy then takes beyond it is held back as before (it stands still, or goes to the disk), and the shared
   pages stay counted once, for the parent. With `--multi` the tenants' limits together can still exceed the host (§5).
 - Timing is **not** covered (N9): a guest reads the host clock and cycle counter and shares caches with co-tenants on a core.
-  The per-tenant process is the unit; cross-tenant speculation cover beyond process isolation is out of scope for now.
+  The per-tenant process is the unit; cross-tenant speculation cover beyond process isolation is out of scope for now. An operator can restrict indirect branch
+  speculation for the processes that run guest code (`--restrict-branch-speculation`, off by default, OPERATING.md).
 
 ### 3.6 HTTP clients, keys and the front
 
@@ -200,9 +201,17 @@ That is flake's frames, page map and slab on a heap backing, fs's codec, storage
 records, and flurry's CPU slots, guest memory copies, address spaces and page tracking without a confined process; the script
 lists each part it leaves out and why: system calls, memfd arenas, mmap and seccomp (all of dome), files, and tests too large
 for an interpreter. Where an instruction has no meaning for Miri (`rep movsb` in `flake/src/raw.rs`, the cycle counter), Miri
-runs a stand-in, and what the instruction does itself is not checked. Nothing has run under a sanitizer or a race checker. Each
-site of these areas, with the invariant it rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry
-points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
+runs a stand-in, and what the instruction does itself is not checked. Under AddressSanitizer, `scripts/sanitizers.py` (step
+`sanitizers` of `check.sh full` and the night job `sanitizers`) runs the unit tests of flake, fs, storage, base-sched and
+base-server, each by its exact name in a fresh process. ThreadSanitizer runs those of base-sched and base-server. Every skip is
+named with its reason and printed at the end; a zero-test result, an unexpected `NOT RUN`, or any report fails the run. Leak
+detection is off because arenas intentionally live until their process exits. AddressSanitizer sees what the compiler writes, not
+what an assembler instruction does: the copies and clears by `rep movsb` and `rep stosb` in `flake/src/raw.rs` run under it
+unchecked, so a wrong length or a freed page there is not reported. Planted use-after-free and data-race controls must
+be found. GCC's trapping UndefinedBehaviorSanitizer instruments dome's freestanding C stub, whose own tests then run it. These
+sets check the paths they execute, not every host call or every `unsafe` site. Each site of these areas, with the invariant it
+rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry points: [THREAT_MODEL.md](THREAT_MODEL.md),
+[ATTACK_SURFACE.md](ATTACK_SURFACE.md).
 
 ## 5. Known weaknesses and open findings
 
@@ -223,8 +232,8 @@ acknowledged work. Checked against main at 4e64370 on 29 December 2026.
 
 **Open now** (faults; this is the second reason for the "trusted code only" advice, and unlike the first it is meant to go
 away). Of the severity-A points that the 25 December version of this page named, none is open any more (see "Repaired"
-below); points of the outside reviews that this page never named were not checked again for it. Whether `--multi` and
-`--demo` may now be given to strangers is not decided here.
+below); points of the outside reviews that this page never named were not checked again for it. In 1.0, strangers
+get neither `--multi` nor `--demo` (decided on 2 January 2027, for the two reasons named here).
 
 - **Rows 1 to 8 of `SECURITY_FINDINGS.md`:** with `--multi` the tenants' limits together can exceed the host's memory (1); one
   log buffer for the whole server, without a share per session (2); the tree store's check of a change by instruction count

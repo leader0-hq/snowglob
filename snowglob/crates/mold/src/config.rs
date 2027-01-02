@@ -233,6 +233,16 @@ pub fn resolve_user(fs: &Fs, spec: &str) -> Result<User> {
     Ok(user)
 }
 
+/// The image config parser, for the fuzz target in `fuzz/`: JSON bytes, checked as `from_json`
+/// checks them. No caller in the product.
+#[doc(hidden)]
+pub fn fuzz_config(data: &[u8]) -> std::result::Result<(), String> {
+    let v: Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    let c = ImageConfig::from_json(&v).map_err(|e| e.to_string())?;
+    let _ = c.argv(&[]);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

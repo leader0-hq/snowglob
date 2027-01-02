@@ -1,0 +1,14 @@
+target: mold_tar
+A record of a pax header that is longer than what is left of the header.
+
+--- a/crates/mold/src/tar.rs
++++ b/crates/mold/src/tar.rs
+@@ -337,7 +337,7 @@
+         while !d.is_empty() && d[0] != 0 {
+             let sp = d.iter().take(20).position(|&c| c == b' ').ok_or_else(err)?;
+             let len = decimal(&d[..sp]).and_then(|n| usize::try_from(n).ok()).ok_or_else(err)?;
+-            if len < sp + 3 || len > d.len() || d[len - 1] != b'\n' {
++            if len < sp + 3 || d[len - 1] != b'\n' {
+                 return Err(err());
+             }
+             let rec = &d[sp + 1..len - 1];

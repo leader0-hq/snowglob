@@ -73,7 +73,7 @@ walls can't catch, not as an attacker.
 
 - **Strangers' code.** 1.0 claims isolation for your own code only. The reason is [SECURITY_REVIEW.md](SECURITY_REVIEW.md) §1 fact 1:
   a native guest reaches the host kernel directly, and the host kernel is the only backstop of both walls. No wall of snowglob's own
-  stands in front of native code.
+  stands in front of native code. That holds for `--multi` and `--demo` too: in 1.0, strangers get neither (decided on 2 January 2027).
 - **Timing between co-tenants** (caches, the clock and the cycle counter): the process per tenant is the unit, and no cover beyond it is
   claimed.
 - **What a cooperating server outside can carry** out of a guest through the outbound network.
@@ -89,6 +89,8 @@ copy (write rights and reuse), and the paths without a key (the HTTP parser, the
 
 ## What is not done
 
-No full review has been done. Nothing has run under Miri, a sanitizer or a race checker. Coverage-guided fuzzing of the file system,
-image unpacking, ELF loading, system calls, HTTP and the log's decoding is not done; what fuzzing there is runs random inputs with fixed
-seeds (`snowglob/fuzz/`, `snowglob/scripts/noise.py`). [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) ("Not done") keeps this list.
+No full review has been done. Miri, AddressSanitizer, ThreadSanitizer and UndefinedBehaviorSanitizer cover only the explicit sets in
+[SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4; most host-call paths still rest on reading and tests of their results. Coverage-guided
+fuzzing covers the decoders (`snowglob/fuzz/targets/`: stored files, ELF headers, tar, HTTP, the logs' records and others), not
+system calls, the file system's operations or image unpacking as a whole; `snowglob/scripts/noise.py` runs random damages with
+fixed seeds. [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) ("Not done") keeps this list.

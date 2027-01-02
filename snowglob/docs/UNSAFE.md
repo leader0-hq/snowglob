@@ -38,9 +38,10 @@ is broken, or the process of the test ends. A test that only runs the code witho
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
 piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
 had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
-says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
-"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
-confirm either way.
+says "under Miri" names undefined behaviour that Miri would report. `scripts/sanitizers.py` likewise names the exact unit tests that
+run under AddressSanitizer and ThreadSanitizer and the C-stub tests under UndefinedBehaviorSanitizer; its named skips are part of that
+boundary. Any other row "covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to
+give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
 was read against the lines around it, and the invariant written here is what the code needs, not always the comment's words. Where a
@@ -65,7 +66,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**516 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**517 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -472,13 +473,14 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `memory_file` | block | `bea64127` | a constant name | by reading only |
 | `memory_file` | block | `68045d99` | a constant name; before Linux 6.3 the flag is unknown | by reading only |
+| `restrict_own_branches` | block | `156c8c73` | a system call that takes numbers only, no pointer | `the_zygote_has_restricted_branches_only_when_asked_or_does_not_run` |
 | `spawn` | block | `d9913b34` | a new descriptor (checked above), owned once | by reading only |
 | `spawn` | block | `f1ee8b23` | the bytes live across the call | by reading only |
 | `spawn` | block | `11182062` | the call fills two numbers of a live array | by reading only |
 | `spawn` | block | `21ec4e7a` | two new descriptors, owned once from here on, and closed on every way out | by reading only |
 | `spawn` | block | `47417d62` | the option is read from `on`, which lives | by reading only |
 | `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
-| `spawn` | block | `62fdb961` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
+| `spawn` | block | `e1bf2ea3` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
 
 ## crates/flake/src/arena.rs
 

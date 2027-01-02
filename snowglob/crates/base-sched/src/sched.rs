@@ -991,16 +991,24 @@ mod tests {
     /// wrong and the spinner wakes too early), can't make the workers spin for more than [`SPIN_BUDGET`] of each [`SPIN_WINDOW`].
     /// Their CPU time, read from the kernel, stays below a quarter of a core plus 0.15 for the machines they run and their
     /// wake-ups (about 0.11 here without any spin). The control lifts the budget in the engine, and the same test must find the
-    /// workers' CPU above it.
+    /// workers' CPU above it. The spinner yields to whatever waits for its core, so beside other work it hardly spins and a round tells
+    /// nothing: then all three are measured again, for a minute at most. The limit holds in every round, and without a round whose
+    /// control finds the spinning the test fails: it needs a host with a core to spare.
     #[test]
     fn a_client_cannot_make_the_workers_spin_beyond_the_budget() {
         let share = SPIN_BUDGET.as_secs_f64() / SPIN_WINDOW.as_secs_f64();
-        let regular = workers_cpu(SPIN_BUDGET, &[500]);
-        let uneven = workers_cpu(SPIN_BUDGET, &[300, 590]);
-        let lifted = workers_cpu(Duration::from_secs(3600), &[300, 590]);
-        println!("workers' CPU per second: every 500 µs {regular:.3}, 300/590 µs {uneven:.3}, with the budget lifted {lifted:.3}");
-        assert!(regular < share + 0.15 && uneven < share + 0.15, "the workers took {regular:.3} and {uneven:.3} of a core");
-        assert!(lifted > share + 0.1, "the control found nothing: {lifted:.3} of a core without the budget");
+        let t0 = Instant::now();
+        loop {
+            let regular = workers_cpu(SPIN_BUDGET, &[500]);
+            let uneven = workers_cpu(SPIN_BUDGET, &[300, 590]);
+            let lifted = workers_cpu(Duration::from_secs(3600), &[300, 590]);
+            println!("workers' CPU per second: every 500 µs {regular:.3}, 300/590 µs {uneven:.3}, with the budget lifted {lifted:.3}");
+            assert!(regular < share + 0.15 && uneven < share + 0.15, "the workers took {regular:.3} and {uneven:.3} of a core");
+            if lifted > share + 0.15 && lifted > uneven + 0.1 {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "the control found nothing: {lifted:.3} of a core without the budget");
+        }
     }
     /// The CPU time of two workers per second of a client that sends with these gaps (µs) for 2 s, with this budget.
     fn workers_cpu(budget: Duration, gaps: &[u64]) -> f64 {

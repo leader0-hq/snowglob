@@ -126,6 +126,10 @@ each is tested where a host can show it, and the test is skipped aloud where it 
 | `crates/net/src/proto.rs` | `same` | values left out | 1 | which byte is compared: any one that is there |
 | `crates/net/src/proto.rs` | `any_message_of_the_broker` | replaced | 2 | `String::from_utf8` by any answer, serde_json by a refusal (left out, see `any`) |
 | `crates/net/src/proto.rs` | `any_message_of_the_worker` | replaced | 2 | the same as for `any_message_of_the_broker` |
+| `crates/base-edge/src/http.rs` | `a_head_ends_at_its_first_empty_line` | values left out | 2 | heads of up to 24 bytes; and a part looked at before that holds no whole empty line, as `parse_head` is asked again only after it found none in that part |
+| `crates/base-edge/src/http.rs` | `a_line_ends_at_its_first_cr_lf` | values left out | 1 | up to 16 bytes |
+| `crates/base-edge/src/http.rs` | `a_header_is_a_name_and_a_value` | values left out | 3 | lines of up to 10 bytes; and which byte is looked at, in a line that is taken any one that is there, in a refused one any colon but at the start, where no name could stand before it |
+| `crates/base-edge/src/http.rs` | `a_length_is_made_of_digits` | values left out | 1 | values of up to 17 bytes, longer than any that is taken |
 | `crates/storage/src/valid.rs` | `below` | values left out | 1 | what it is for: a number below a limit |
 | `crates/storage/src/valid.rs` | `begin` | values left out | 2 | generations and numbers of places that are about to wrap (2^64 rewrites), a log in which nothing was acknowledged yet; and no place in `SUPER` says more than was acknowledged. Also the number below which contents are there (`whole`) is not the largest of all |
 | `crates/storage/src/valid.rs` | `upto` | values left out | 1 | what it is for: a number up to a limit. `older_thing` takes 255 as the limit: that larger ones change nothing is by reading, as only comparisons decide |
