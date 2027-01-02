@@ -33,6 +33,8 @@ code ([sandbox.rs](src/sandbox.rs), [broker.rs](src/broker.rs), [stub.c](stub/st
 * `zygote::spawn` once per server, before the server confines itself, from a thread that lasts as long as the process. It gives the
   zygote exactly the arena, the two pages of places and its link, and nothing else of ours. The engine checks what the zygote then
   says (its hello, the sender the kernel names).
+  Where the operator asks (`--restrict-branch-speculation`), the zygote and all that it starts run with indirect branch speculation
+  restricted for good, or the zygote doesn't run.
 * Every host call here that can fail returns the error: a failed fork refuses the zygote, and with it the machines that wanted a
   process, and never ends the server (issue 100, 7.7). Two answers are a panic on purpose, as going on would be going on without
   the wall: a thread whose filter can't go up (`guest_thread`, `route_thread`), and a filter longer than a jump reaches.

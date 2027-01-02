@@ -73,7 +73,7 @@ walls can't catch, not as an attacker.
 
 - **Strangers' code.** 1.0 claims isolation for your own code only. The reason is [SECURITY_REVIEW.md](SECURITY_REVIEW.md) §1 fact 1:
   a native guest reaches the host kernel directly, and the host kernel is the only backstop of both walls. No wall of snowglob's own
-  stands in front of native code.
+  stands in front of native code. That holds for `--multi` and `--demo` too: in 1.0, strangers get neither (decided on 2 January 2027).
 - **Timing between co-tenants** (caches, the clock and the cycle counter): the process per tenant is the unit, and no cover beyond it is
   claimed.
 - **What a cooperating server outside can carry** out of a guest through the outbound network.
