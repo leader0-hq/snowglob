@@ -1734,6 +1734,20 @@ fn connect_over_closed() {
     });
     against_linux_but("connect_over_closed", &new_old.iter().flatten().map(|(n, o)| (n.as_str(), o.as_str())).collect::<Vec<_>>())
 }
+/// An open of a FIFO that waits for the other side stays with the file that it found, whatever becomes of the path, and is counted
+/// there for as long as it waits. We looked the path up again when the other side came: the open failed, waited at another FIFO, or
+/// made a file (O_CREAT), and the first FIFO went on counting it.
+#[test]
+fn a_waiting_open_of_a_fifo_stays_with_its_file() {
+    against_linux("fifo_open_waits")
+}
+/// Once the other side has come, a waiting open of a FIFO has succeeded, also if its process is stopped or a handler is due before its
+/// thread has a turn. We began the call again then, or ended it: the byte of a partner that had closed already was lost, and the open
+/// waited for ever.
+#[test]
+fn an_open_of_a_fifo_whose_partner_came_has_succeeded() {
+    against_linux("fifo_partner_was_here")
+}
 /// Shutting down a TCP listener for writing ends nothing, but wakes who waits for news of it, as on Linux: an edge-triggered
 /// epoll_wait tells of the connection that is still queued once more (issue #354). Nobody was woken. The owner of an O_ASYNC listener gets no SIGIO for it.
 #[test]

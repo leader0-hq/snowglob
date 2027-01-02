@@ -6,7 +6,7 @@ use std::sync::Arc;
 use snowglob_fs::{cap, Errno, Ino};
 
 use crate::guest::{Iov, MAX_RW};
-use crate::kern::{Machine, Res, BLOCK, BUSY, COPY_SHIFT, K, MORE};
+use crate::kern::{regs, Machine, Res, BLOCK, BUSY, COPY_SHIFT, K, MORE};
 use crate::pipe::{Pipe, PAGE};
 use crate::signal::*;
 use crate::state::*;
@@ -84,6 +84,38 @@ fn herd() -> bool {
 #[cfg(not(feature = "native"))]
 fn herd() -> bool {
     false
+}
+/// Of an open with these flags that waits at a FIFO: its pipe, and whether it counts there as a reader and as a writer. `done` is that of
+/// its thread: the number of the pipe plus 1, and in the lower half how often the other side had been opened.
+pub(crate) fn opening(done: u64, flags: u32) -> Option<(u32, bool, bool)> {
+    Some((((done >> 32) as u32).checked_sub(1)?, flags & O_ACCMODE != O_WRONLY, flags & O_ACCMODE != 0))
+}
+/// Has the other side come to this pipe since an open, as a reader if `r`, began to wait there? Then the open has succeeded, as Linux's
+/// `wait_for_partner` has it: also if the other side has gone again, and whatever became due before the thread had its next turn.
+fn partner_came(q: &Pipe, done: u64, r: bool) -> bool {
+    let (there, opens) = if r { (q.writers, q.wopens) } else { (q.readers, q.ropens) };
+    there != 0 || opens as u32 != done as u32
+}
+impl Machine {
+    /// The call `nr` of this thread ends without a file. If it is an open that waits at a FIFO, it is no longer counted there.
+    fn open_ends(&mut self, tid: u32, nr: u64, flags: u32) {
+        let Some(t) = self.tasks.get_mut(tid).filter(|t| nr == 56 && t.in_sys) else { return };
+        if let Some((p, r, w)) = opening(std::mem::take(&mut t.done), flags) {
+            self.drop_pipe(p, r, w);
+        }
+    }
+    /// Is the call `nr`, which has come as far as `done`, an open whose other side came to its FIFO?
+    pub(crate) fn fifo_opened(&self, nr: u64, flags: u32, done: u64) -> bool {
+        let at = opening(done, flags).filter(|_| nr == 56);
+        at.is_some_and(|(p, r, _)| self.pipes.get(p).is_some_and(|q| q.fifo != 0 && partner_came(q, done, r)))
+    }
+    /// The same for a thread that isn't here: it ends, or its process stops. Was it such an open?
+    pub(crate) fn leaves_fifo(&mut self, tid: u32) -> bool {
+        let Some(t) = self.tasks.get(tid).filter(|t| tid != self.cur && t.in_sys && t.done != 0) else { return false };
+        let (nr, a) = crate::waits::call(t);
+        self.open_ends(tid, nr, a[2] as u32);
+        nr == 56
+    }
 }
 impl K<'_> {
     /// Linux moves the bytes of a pipe, a stream or a terminal in pieces, and a piece that cannot be read to its end not
@@ -1182,28 +1214,50 @@ impl K<'_> {
             }
         };
         let q = self.m.pipes.get_mut(p).ok_or(Errno::ENXIO)?;
-        // While an open waits, its side already counts as present; `done` remembers that.
-        if !self.resumed {
-            q.readers += r as u32;
-            q.writers += w as u32;
-            q.ropens += r as u64;
-            q.wopens += w as u64;
+        q.readers += r as u32;
+        q.writers += w as u32;
+        q.ropens += r as u64;
+        q.wopens += w as u64;
+        // While an open waits, its side already counts as present; `done` remembers that, and where (`opening`).
+        let wait = !(peer || nb || (r && w));
+        if wait {
             self.done = (p as u64 + 1) << 32 | if r { q.wopens } else { q.ropens } as u32 as u64;
         }
-        let met = peer || nb || (r && w) || if r { q.wopens } else { q.ropens } as u32 != self.done as u32;
         // Only a new end is news. Otherwise two that wait here wake each other for ever (`PK_HERD=1`, for the test of `Tune::rounds`).
-        if !self.resumed || herd() {
+        self.m.wake(Chan::Fifo(p));
+        if wait {
+            return Err(self.block_on(Chan::Fifo(p)));
+        }
+        self.m.new_file(FileKind::Pipe(p, r, w), flags, ino).inspect_err(|_| self.m.drop_pipe(p, r, w))
+    }
+    /// An open that waited at a FIFO goes on. It has found its file: the path may lead elsewhere by now, or nowhere.
+    pub fn fifo_met(&mut self, flags: u32) -> Result<u32, Errno> {
+        let (p, r, w) = opening(self.done, flags).ok_or(Errno::ENXIO)?;
+        let q = self.m.pipes.get(p).filter(|q| q.fifo != 0).ok_or(Errno::ENXIO)?;
+        let (ino, came) = (q.fifo, partner_came(q, self.done, r));
+        if herd() {
             self.m.wake(Chan::Fifo(p));
         }
-        if !met {
+        if !came {
             return Err(self.block_on(Chan::Fifo(p)));
         }
         self.done = 0;
-        self.m.new_file(FileKind::Pipe(p, r, w), flags, ino).inspect_err(|_| self.m.drop_pipe(p, r, w))
+        self.m.new_file(FileKind::Pipe(p, r, w), flags & KEEP, ino).inspect_err(|_| self.m.drop_pipe(p, r, w))
     }
-    /// A signal interrupted a waiting FIFO open.
-    pub fn fifo_abort(&mut self, done: u64, flags: u32) {
-        self.m.drop_pipe(((done >> 32) as u32).wrapping_sub(1), flags & O_ACCMODE != O_WRONLY, flags & O_ACCMODE != 0);
+    /// Is the current thread in an open whose other side came to its FIFO? It ends with its next turn.
+    pub fn fifo_opens(&self) -> bool {
+        let (t, x) = (self.task(), &regs!(self).x);
+        let (nr, a) = crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+        t.in_sys && self.m.fifo_opened(nr, a[2] as u32, t.done)
+    }
+    /// The current thread's call ends without its file, if it is an open that waits at a FIFO.
+    pub fn leave_fifo(&mut self) {
+        let t = self.task();
+        if t.in_sys && t.done != 0 {
+            let x = &regs!(self).x;
+            let (nr, a) = crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
+            self.m.open_ends(self.m.cur, nr, a[2] as u32);
+        }
     }
     /// Like `new_fd`, but frees the object behind `kind` if no descriptor can be made.
     pub fn new_obj(&mut self, kind: FileKind, flags: u32, cloexec: bool) -> Res {

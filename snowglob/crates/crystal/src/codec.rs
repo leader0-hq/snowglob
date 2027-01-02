@@ -176,6 +176,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     // A version before kept the number of a process that was reaped as it was.
     m.forget_reaped(|m, p| m.procs.get(p).is_none());
+    at_their_fifos(&mut m);
     m.part_lost();
     m.watched = m
         .epolls
@@ -341,6 +342,16 @@ fn sane(m: &Machine) -> bool {
         && m.procs.iter().all(|p| !p.1.pending.q.iter().any(|s| !(1..=64).contains(&s.sig)))
 }
 
+/// A version before looked the path of an open that waits at a FIFO up again when it was woken, and could let it wait at another FIFO than
+/// where it is counted. It waits where it is counted.
+fn at_their_fifos(m: &mut Machine) {
+    let Machine { waiters, tasks, .. } = m;
+    for (c, t) in waiters.iter_mut() {
+        if let (Chan::Fifo(at), Some((p, ..))) = (c, tasks.get(*t).and_then(|t| crate::io::opening(t.done, 0))) {
+            *at = p;
+        }
+    }
+}
 /// How many bytes wait in a queue is counted here, not believed.
 fn recount(m: &mut Machine) {
     let queued = |s: &Sock| s.rq.iter().map(|m| m.data.len() + crate::net::MSG_COST).sum::<usize>();
@@ -450,6 +461,14 @@ fn files_ok(m: &Machine) -> bool {
             FileKind::Timer(i) => m.timerfds.get(i).is_some() && alone.insert((i, 3)),
             _ => true,
         };
+    }
+    // An open that waits at a FIFO counts there, and goes on with it.
+    for (_, t) in m.tasks.iter().filter(|(_, t)| t.in_sys && t.done != 0) {
+        let (56, a) = crate::waits::call(t) else { continue };
+        let Some((p, r, w)) = crate::io::opening(t.done, a[2] as u32) else { return false };
+        there &= m.pipes.get(p).is_some_and(|p| p.fifo != 0);
+        r.then(|| *ends.entry((p, 0)).or_default() += 1);
+        w.then(|| *ends.entry((p, 1)).or_default() += 1);
     }
     // The host's end of what it feeds, and connections that nobody has accepted yet.
     m.stdin.iter().for_each(|s| *ends.entry((s.1, 1)).or_default() += 1);
@@ -621,6 +640,62 @@ mod tests {
         let m = Machine::decode(None, &v, &mut pages).unwrap();
         let read = ids.map(|i| m.files.get(i).unwrap().kind.clone());
         assert_eq!(read, [FileKind::Pidfd(1000 | REAPED), FileKind::ProcDir(P::Pid(1000 | REAPED))]);
+    }
+    /// An open that waits at a FIFO goes on with the pipe where it is counted: a stored machine where that isn't so is refused. One of a
+    /// version that could let it wait at another FIFO is taken, and it waits where it is counted.
+    #[test]
+    fn a_stored_open_waits_at_the_fifo_that_counts_it() {
+        // The pipe that the thread remembers, whether that one counts a reader, and whether it is that of a FIFO.
+        let read = |p: u32, counted: bool, fifo: bool| {
+            let mut at = None;
+            let taken = with(|m| {
+                traced(m, |_, _| 0, 0);
+                let ino = m.fs.anon_inode(true).unwrap();
+                m.fs.incref(ino);
+                let mut pipe = if fifo { crate::pipe::Pipe::named(1, ino) } else { crate::pipe::Pipe::open(1) };
+                (pipe.readers, pipe.ropens) = (counted as u32, 1);
+                m.pipes.insert(pipe);
+                let t = m.tasks.iter().next().unwrap().0;
+                asleep(m, t, call::OPENAT, 0, &[Chan::Fifo(0)]);
+                m.tasks.get_mut(t).unwrap().done = (p as u64 + 1) << 32;
+                at = again(m).map(|m| m.waiters.iter().filter(|w| w.1 == t).map(|w| w.0).collect::<Vec<_>>());
+            });
+            assert_eq!(taken, at.is_some());
+            at
+        };
+        assert_eq!(read(1, true, true), Some(vec![Chan::Fifo(1)]));
+        assert_eq!(read(1, false, true), None, "counted nowhere");
+        assert_eq!(read(1, true, false), None, "a pipe without a name");
+        assert_eq!(read(9, true, true), None, "no pipe");
+    }
+    /// A process stops while a thread of it waits for a writer at a FIFO. If none came, the thread leaves the FIFO and begins its open
+    /// again later. If one came, the open has succeeded, though the writer has gone again and the thread had no turn since: it stays
+    /// counted, or the pipe would end, and what was written into it.
+    #[test]
+    fn a_stop_leaves_an_open_whose_partner_came_as_it_is() {
+        for came in [false, true] {
+            with(|m| {
+                traced(m, |_, _| 0, 0);
+                let ino = m.fs.anon_inode(true).unwrap();
+                m.fs.incref(ino);
+                let mut pipe = crate::pipe::Pipe::named(1, ino);
+                (pipe.readers, pipe.ropens, pipe.wopens) = (1, 1, 7);
+                let p = m.pipes.insert(pipe);
+                let t = m.tasks.iter().next().unwrap().0;
+                asleep(m, t, call::OPENAT, 0, &[Chan::Fifo(p)]);
+                let done = (p as u64 + 1) << 32 | 7;
+                m.tasks.get_mut(t).unwrap().done = done;
+                if came {
+                    m.pipes.get_mut(p).unwrap().wopens += 1;
+                    m.wake(Chan::Fifo(p));
+                }
+                let pid = m.tasks.get(t).unwrap().pid;
+                m.stop_calls(pid);
+                let (now, run) = (m.tasks.get(t).unwrap().done, m.tasks.get(t).unwrap().run);
+                let readers = m.pipes.get(p).map(|p| p.readers);
+                assert_eq!((now, readers, run), if came { (done, Some(1), Run::Ready) } else { (0, None, Run::Ready) }, "came: {came}");
+            });
+        }
     }
     /// A machine stored by a version that left the end of a TCP connection the number of a partner that was gone: it is read as an end
     /// whose partner has closed, and the socket that has that number now keeps its own partner. Two that have each other stay so.

@@ -38,7 +38,8 @@ pub const O_CLOEXEC: u32 = 0o2000000;
 pub const O_PATH: u32 = 0o10000000;
 pub const O_TMPFILE: u32 = 0o20000000;
 /// Flags kept in the open file description.
-const KEEP: u32 = O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
+pub(crate) const KEEP: u32 =
+    O_ACCMODE | O_APPEND | O_NONBLOCK | O_DSYNC | 0o4000000 | O_DIRECT | O_NOATIME | O_NOFOLLOW | O_ASYNC | O_DIRECTORY;
 /// The device of what has no name and no type either: eventfd, epoll, timers, signals.
 const ANON_DEV: u64 = 0xe;
 /// `st_dev` of a file system of major 0 and this minor, as Linux writes it: the minor's low 8 bits, then 12 for the major, then
@@ -560,6 +561,10 @@ impl K<'_> {
                 || flags & (O_DIRECTORY | O_CREAT) == O_DIRECTORY | O_CREAT)
         {
             return Err(Errno::EINVAL);
+        }
+        if self.done != 0 {
+            let f = self.fifo_met(flags)?;
+            return self.install(f, 0, flags & O_CLOEXEC != 0);
         }
         let path = self.get_path(path)?;
         if path.is_empty() {

@@ -12,7 +12,7 @@ use crate::kern::Machine;
 use crate::state::*;
 
 /// The call that a thread is in, as `dispatch` numbers it, and its arguments.
-fn call(t: &Task) -> (u64, [u64; 6]) {
+pub(crate) fn call(t: &Task) -> (u64, [u64; 6]) {
     let x = &t.regs.x;
     crate::arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]])
 }
@@ -82,7 +82,7 @@ fn waits(m: &Machine, t: &Task, nr: u64, first: u64, c: Chan) -> bool {
         Chan::Vfork(p) => p == t.vfork && (m.tasks.get(p).is_some() || m.procs.get(p).is_some_and(|p| p.exit.is_none())),
         // fcntl, flock.
         Chan::Lock => matches!(nr, 25 | 32),
-        // openat. Not which FIFO: it looks its path up again each time it is woken.
+        // openat. Not which FIFO: a version before could let it wait at another one than where it is counted (`at_their_fifos`).
         Chan::Fifo(_) => nr == 56,
         // semtimedop, semop, msgrcv, msgsnd. Who waits for what is removed is woken.
         Chan::Sem(i) => matches!(nr, 192 | 193) && crate::sysv::names(&m.sems, first, i),
