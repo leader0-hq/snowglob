@@ -57,6 +57,7 @@ abi tests/abi.rs a_thread_sees_what_is_its_own_in_proc
 abi tests/abi.rs a_thread_that_ends_closes_nothing_of_the_others
 abi tests/abi.rs a_thread_unshares_what_is_its_own
 abi tests/abi.rs a_thread_with_vfork_makes_its_maker_wait
+abi tests/abi.rs a_waiting_open_of_a_fifo_stays_with_its_file
 abi tests/abi.rs a_wrong_word_on_hardlinks_is_noticed
 abi tests/abi.rs an_address_of_its_own_on_lo
 abi tests/abi.rs an_answer_without_its_effect_is_noticed
@@ -832,6 +833,7 @@ snowglob_base_server src/lib.rs vm::tests::registers_of_another_length_are_refus
 snowglob_base_server src/lib.rs vm::tests::telling_the_time_is_no_copy
 snowglob_crystal src/lib.rs codec::tests::a_shared_text_is_counted_once_after_a_load
 snowglob_crystal src/lib.rs codec::tests::a_stored_machine_with_such_an_address_is_refused
+snowglob_crystal src/lib.rs codec::tests::a_stored_open_waits_at_the_fifo_that_counts_it
 snowglob_crystal src/lib.rs codec::tests::a_stored_pidfd_of_no_process_is_read_as_reaped
 snowglob_crystal src/lib.rs codec::tests::a_waiting_call_keeps_its_files_after_a_load
 snowglob_crystal src/lib.rs codec::tests::addresses_that_no_kernel_gave_are_refused
