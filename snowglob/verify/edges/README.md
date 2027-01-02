@@ -24,6 +24,20 @@ It finds what it has a pattern for: words of the shared pages (`Pages` hides its
 | `any_message_of_the_broker`, `any_message_of_the_worker` | kinds, numbers, and bodies up to 12 bytes | the message of that kind, for that connection, with those bytes and numbers; a body of a wrong length is refused; no panic |
 | `feeding_ends` | up to 6 bytes, and whatever TLS takes of them or answers | the loop asks at most once for each byte, gives nothing twice, ends when nothing is taken or after a no, and an error comes out. A guest once held the broker for ever there |
 
+## The head of a request
+
+[http.rs](../../crates/base-edge/src/http.rs) reads what clients send, in the front that chooses a tenant and again in the tenant's process. The proofs are about the functions that say where something begins and ends, which `parse_head` asks for nothing else.
+
+| Proof | For all | Shows |
+|---|---|---|
+| `a_head_ends_at_its_first_empty_line` | up to 24 bytes, and how many of them were looked at before | the end is the first empty line, found with the first byte that completes it; without one there is none |
+| `a_line_ends_at_its_first_cr_lf` | up to 16 bytes | the line ends at the first CR LF; a CR or an LF alone ends none |
+| `a_header_is_a_name_and_a_value` | up to 10 bytes | taken exactly if allowed characters stand right before the first colon and no control character but a tab is anywhere; the value is the rest without the spaces and tabs around it |
+| `a_length_is_made_of_digits` | up to 17 bytes | 1 to 15 digits are a length, and nothing else is |
+| `a_length_is_the_number_of_its_digits` | 5 bytes | the number is the one that the digits say |
+
+Not proven: `parse_head` as a whole, as Kani didn't end in 2 minutes with 4 free bytes in a head of 32 (the searches of `str` and the many copies). How it puts the parts together, the headers that may come only once, chunks, and that the front and the tenant's process find the same request and key in the same bytes is tested: `the_front_and_the_worker_read_the_same_request` and `rejects_malformed_and_smuggling` in the same file.
+
 ## The classic-BPF filter evaluator (K4)
 
 The proofs in `crates/crystal/src/filter.rs` call the shipped `step`, `run` and `valid` functions. They use Z3 4.16.0 through Kani's `--solver z3`, installed at the pinned version by `verify/tools.sh`; the other edge proofs keep Kani's default solver. The arithmetic reference is Linux 6.18's 32-bit eBPF interpretation of classic BPF: `ALU` and `SHT` in `kernel/bpf/core.c`, and the zero-divisor sequence in `bpf_convert_filter` in `net/core/filter.c`. The load reference is `bpf_check_classic` in `net/core/filter.c` together with seccomp's additional `seccomp_check_filter` in `kernel/seccomp.c`, both at v6.18.

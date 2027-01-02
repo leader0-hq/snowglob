@@ -483,6 +483,9 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         hub.build(r).map_err(io::Error::other)?;
     }
     let api = Api::new(hub.clone())?;
+    if let Some(l) = &link {
+        api.tell_front(crate::front::ToFront::new(l)?);
+    }
     if let Some(u) = named {
         let l = u.listen()?;
         let (a, clients) = (api.clone(), (files() / 16).clamp(1, 128));

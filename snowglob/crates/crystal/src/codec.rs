@@ -176,6 +176,7 @@ pub fn decode(base: Option<&Machine>, inp: &[u8], src: &mut dyn PageSource) -> O
     }
     // A version before kept the number of a process that was reaped as it was.
     m.forget_reaped(|m, p| m.procs.get(p).is_none());
+    m.part_lost();
     m.watched = m
         .epolls
         .iter()
@@ -620,6 +621,23 @@ mod tests {
         let m = Machine::decode(None, &v, &mut pages).unwrap();
         let read = ids.map(|i| m.files.get(i).unwrap().kind.clone());
         assert_eq!(read, [FileKind::Pidfd(1000 | REAPED), FileKind::ProcDir(P::Pid(1000 | REAPED))]);
+    }
+    /// A machine stored by a version that left the end of a TCP connection the number of a partner that was gone: it is read as an end
+    /// whose partner has closed, and the socket that has that number now keeps its own partner. Two that have each other stay so.
+    #[test]
+    fn a_stored_tcp_end_without_its_partner_is_read_as_closed_by_it() {
+        let mut m = Machine::new(
+            Fs::new(),
+            crate::Config { hostname: "t".into(), mem_limit_frames: 16384, max_procs: 100, seed: [7; 32], wall_ns: 0 },
+        );
+        // 0 and 1 have each other; 2 names 0, and 3 a number that nobody has.
+        for p in [1, 0, 0, 9] {
+            let s = m.socks.insert(Sock { peer: Peer::Sock(p), ..Sock::new(crate::net::INET, 1, (0, 0, 0), 0) });
+            m.new_file(FileKind::Sock(s), 0, 0).unwrap();
+        }
+        let m = again(&m).expect("what a version before made");
+        let read: Vec<_> = m.socks.iter().map(|(_, s)| (s.peer, s.eof)).collect();
+        assert_eq!(read, [(Peer::Sock(1), false), (Peer::Sock(0), false), (Peer::Gone, true), (Peer::Gone, true)]);
     }
     /// Counts that are only shown stay at their end, and don't begin again: a stored machine may bring any, and is not refused for them.
     #[test]

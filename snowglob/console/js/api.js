@@ -65,7 +65,13 @@ const enc = encodeURIComponent;
 export const consoleApi = {
   me: () => json("/api/console/me"),
   logout: () => json("/api/console/logout", { method: "POST" }),
-  login: (token) => json("/api/console/login", { data: { token } }),
+  // With several tenants a connection belongs to the one of its first request: 421 closes it, and another may be free. A browser keeps 6.
+  login: async (token) => {
+    for (let left = 6; ; left--) {
+      try { return await json("/api/console/login", { data: { token } }); }
+      catch (e) { if (e.status !== 421 || !left) throw e; }
+    }
+  },
   stats: () => json("/api/console/stats", { timeout: 5000 }),
   // Optional: 404 until a side-by-side run is published.
   comparison: () => json("/api/console/comparison", { timeout: 5000 }),

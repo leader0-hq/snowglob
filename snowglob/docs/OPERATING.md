@@ -95,6 +95,7 @@ much of it was in a file (`stood still N ms for memory`).
 
 * Memory is shared out between keys, and one customer may have 20 of them: so with several customers each needs a tenant (`--multi`), which gets half of the host at most.
   Within one team `--key-memory-mib N` limits each key. All visitors of `--demo` count as one key.
+* `--multi --no-sandbox` no longer starts where a library loaded into the server has started threads: the front refuses to `fork` its processes while other threads run.
 * The front splits the host among the tenants' processes (`crates/base-sched/src/split.rs`): each says what it holds every 20 ms and gets a limit back. One that holds little may always grow up to an even part, while those that hold
   the most give back.
 * The front splits the service's limit for threads too: the lower of `ulimit -u` and the nearest `pids.max`, including `TasksMax` of the service. `--multi` refuses to start where that limit can't be read. Each worker reports what its

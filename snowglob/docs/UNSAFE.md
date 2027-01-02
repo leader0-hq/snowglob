@@ -38,9 +38,10 @@ is broken, or the process of the test ends. A test that only runs the code witho
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
 piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
 had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
-says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
-"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
-confirm either way.
+says "under Miri" names undefined behaviour that Miri would report. `scripts/sanitizers.py` likewise names the exact unit tests that
+run under AddressSanitizer and ThreadSanitizer and the C-stub tests under UndefinedBehaviorSanitizer; its named skips are part of that
+boundary. Any other row "covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to
+give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
 was read against the lines around it, and the invariant written here is what the code needs, not always the comment's words. Where a
@@ -139,14 +140,14 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone` |
+| `hear_some` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone`, `what_a_worker_says_of_sign_ins_is_counted_and_bounded` |
 | `spawn` | block | `31c8046c` | only async-signal-safe calls between `fork` and `exec` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `starter` | block | `99bd1653` | a child we have not waited for, so its id is still its own | by reading only |
 | `send_frame` | block | `442f1c1b` | a valid descriptor and buffer | by reading only |
 | `send_frame` | block | `407c9a35` | a valid descriptor | by reading only |
 | `send` | block | `a1918711` | the message refers only to locals that live across the call, and the control buffer holds one descriptor | by reading only; exercised by `of_descriptors_cut_short_none_is_taken` |
 | `recv` | block | `9bfcf126` | as in `send`; a descriptor received is new and owned once | by reading only; exercised by `of_descriptors_cut_short_none_is_taken`, `a_gone_workers_descriptors_are_closed` (they look at descriptors that leak, not at one owned twice) |
-| `tell` | block | `19e87789` | a valid descriptor and buffer. Not to wait for the front: it reads the next | by reading only |
+| `say_word` | block | `b847d231` | a valid descriptor and a buffer of `REPORT` bytes | by reading only |
 | `run` | block | `6fbfa3c0` | no other thread runs yet, so the child may do anything the parent may | by reading only |
 | `run` | block | `dfd676eb` | one valid entry. Without events it reports only that the other side is gone | by reading only |
 

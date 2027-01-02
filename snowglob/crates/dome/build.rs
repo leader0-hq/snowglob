@@ -1,6 +1,7 @@
 //! The program of the confined processes, stub/: the one that runs, and builds only for tests. Needs gcc for amd64.
 fn main() {
     println!("cargo:rerun-if-changed=stub");
+    println!("cargo:rerun-if-env-changed=SNOWGLOB_STUB_CFLAGS");
     if std::env::var_os("CARGO_FEATURE_NATIVE").is_none() {
         return;
     }
