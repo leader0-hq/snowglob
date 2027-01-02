@@ -1,10 +1,14 @@
 // Who makes the host calls that change mappings: this thread. See src/calls.rs.
 // The helper: no stack, no writable memory. rbx = command page, r14 = how often it has stopped (see enter.h).
+// It says itself that it is ready, once it has left its first stack: that lies where guests' threads can write, which run only after that.
 __attribute__((visibility("hidden"))) void helper(void);
-asm("helper:\n mov $" STR(CMD_VA) ",%rbx\n"
+#define READY_AT 64
+_Static_assert(offsetof(struct ctl,helper_ready)==READY_AT,"helper_ready");
+asm("helper:\n xor %esp,%esp\n mov $(" STR(CTL_VA) "+" STR(READY_AT) "),%rbx\n movl $1,(%rbx)\n mov $" STR(CMD_VA) ",%rbx\n"
     "1: inc %r14\n mov %r14,%rdx\n mov $" STR(NR_HELP) ",%eax\n syscall\n"          // blocks until there is a batch
     " cmp $-38,%rax\n je 4f\n"                          // nobody listens any more
     " mov (%rbx),%r12\n lea 64(%rbx),%r13\n"             // count, first op
+    " cmp $((" STR(CMD_SIZE) "-64)/64),%r12\n ja 4f\n"  // more than the page holds
     "2: test %r12,%r12\n jz 1b\n"
     " mov (%r13),%rax\n mov 8(%r13),%rdi\n mov 16(%r13),%rsi\n mov 24(%r13),%rdx\n mov 32(%r13),%r10\n mov 40(%r13),%r8\n mov 48(%r13),%r9\n"
     " syscall\n cmp $-4095,%rax\n jae 3f\n add $64,%r13\n dec %r12\n jmp 2b\n"
@@ -13,6 +17,8 @@ asm("helper:\n mov $" STR(CMD_VA) ",%rbx\n"
 
 static __attribute__((noreturn)) void helper_main(int slot){
   int l=listener(NR_HELP,NR_FAIL);if(l<0)give_up();
+  // No signal is for this thread, and to handle one it would need a stack.
+  unsigned long all=~0ul;sc(__NR_rt_sigprocmask,SIG_SETMASK,&all,0,8);
   // Only this thread keeps the frames (fd 3). The link is of no use any more.
   sendfds(1,l,the_end);sc(__NR_close,6,0,0,0);
   // Three calls that change mappings, only below VA_LIMIT, where our code begins; mmap only of frames (fd 3), shared, at a
@@ -39,7 +45,6 @@ static __attribute__((noreturn)) void helper_main(int slot){
     /*43*/RET(SECCOMP_RET_ALLOW),RET(SECCOMP_RET_KILL_PROCESS)};
   _Static_assert(sizeof f/sizeof*f==NO+1,"jumps");
   if(install(f,NO+1,0))DIE(22);
-  // Only now: the first lane waits for this, and nothing of a guest is there before.
-  *(volatile int*)&CTL->helper_ready=1;
+  // Only now: the first lane waits for what it says there, and nothing of a guest is there before.
   helper();__builtin_unreachable();
 }
