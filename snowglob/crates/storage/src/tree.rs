@@ -457,7 +457,11 @@ impl Rd<'_> {
         Ok(u64::from_le_bytes(self.n()?))
     }
 }
-fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl ExactSizeIterator<Item = (u64, u64, u32)>) {
+/// The bytes a state record takes: length, kind, id, parent, page count, meta length, meta, and 20 bytes per page.
+fn state_rec_len(meta_len: usize, pages: usize) -> usize {
+    4 + 1 + 8 + 8 + 8 + 8 + meta_len + pages * 20
+}
+fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl ExactSizeIterator<Item = (u64, u64, u32)>) -> io::Result<()> {
     let at = o.len();
     o.extend_from_slice(&[0; 4]);
     o.push(STATE);
@@ -470,8 +474,16 @@ fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl Exa
         o.extend_from_slice(&no.to_le_bytes());
         o.extend_from_slice(&crc.to_le_bytes());
     }
-    let n = (o.len() - at) as u32;
+    let len = o.len() - at;
+    if len > u32::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!("a state record of {len} bytes cannot be read back, the length is stored as u32; nothing was stored"),
+        ));
+    }
+    let n = len as u32;
     o[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    Ok(())
 }
 fn small_rec(o: &mut Vec<u8>, kind: u8, a: u64, b: u64) {
     o.extend_from_slice(&21u32.to_le_bytes());
@@ -1252,6 +1264,13 @@ impl Tree {
         type Todo = (OrdMap<u64, Loc>, Vec<(u64, u64, u32)>);
         let mut todo: Vec<Todo> = vec![];
         for p in puts() {
+            let rec_len = state_rec_len(p.meta.len(), p.changes.len());
+            if rec_len > u32::MAX as usize {
+                return Err(io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    format!("a state record of {rec_len} bytes cannot be read back, the length is stored as u32; nothing was stored"),
+                ));
+            }
             if let Some(a) = p.account {
                 let fresh = p.changes.iter().filter_map(|c| c.1).filter(|p| !zero(p)).count() as u64;
                 let had = |k: &u64| p.parent.and_then(|p| p.pages.get(k)).is_some_and(|l| l.block.is_some());
@@ -1329,12 +1348,12 @@ impl Tree {
                     let id = g.next;
                     g.next += 1;
                     if let Some(p) = p.parent {
-                        g.ensure(p);
+                        g.ensure(p)?;
                     }
                     let s = Arc::new(State { id, pages, meta: p.meta.into(), earlier: p.parent.map(State::earlier) });
                     g.knows(id);
                     let mut b = Vec::with_capacity(100 + p.meta.len() + list.len() * 20);
-                    state_rec(&mut b, id, p.parent.map_or(0, |p| p.id), p.meta, list.into_iter());
+                    state_rec(&mut b, id, p.parent.map_or(0, |p| p.id), p.meta, list.into_iter())?;
                     small_rec(&mut b, HEAD, p.machine, id);
                     lsn = g.append(&b);
                     made.push(s.clone());
@@ -1547,7 +1566,13 @@ impl Tree {
                     Remove(k, _) => (*k, GONE, 0),
                 })
                 .collect();
-            state_rec(&mut out, s.id, up.map_or(0, |u| u.id), &s.meta, ch.into_iter());
+            if let Err(e) = state_rec(&mut out, s.id, up.map_or(0, |u| u.id), &s.meta, ch.into_iter()) {
+                // Or everyone who wants to rewrite it later waits for us.
+                let mut g = self.lock();
+                (g.tee, g.tee_known) = (None, None);
+                self.done.notify_all();
+                return Err(e);
+            }
         }
         heads.iter().for_each(|(m, s)| small_rec(&mut out, HEAD, *m, s.id));
         small_rec(&mut out, MARK, mark, 0);
@@ -1719,15 +1744,16 @@ impl Mem {
         }
     }
     /// A state that no machine points to any more is missing after a rewrite of the log: write it again, whole.
-    fn ensure(&mut self, s: &Arc<State>) {
+    fn ensure(&mut self, s: &Arc<State>) -> io::Result<()> {
         if self.known.contains(&s.id) && self.tee_known.as_ref().is_none_or(|t| t.contains(&s.id)) {
-            return;
+            return Ok(());
         }
         let mut b = vec![];
         let all: Vec<_> = s.pages.iter().map(|(k, l)| (*k, l.no(), l.crc)).collect();
-        state_rec(&mut b, s.id, 0, &s.meta, all.into_iter());
+        state_rec(&mut b, s.id, 0, &s.meta, all.into_iter())?;
         self.append(&b);
         self.knows(s.id);
+        Ok(())
     }
     fn append(&mut self, b: &[u8]) -> u64 {
         self.buf.extend_from_slice(b);
@@ -1774,7 +1800,7 @@ mod ceiling_tests {
         // One valid, CRC-correct STATE record carrying the ceiling number, in the first batch of the log.
         let mut recs = vec![];
         small_rec(&mut recs, GEN, gen, 0);
-        state_rec(&mut recs, u64::MAX, 0, b"", std::iter::empty());
+        state_rec(&mut recs, u64::MAX, 0, b"", std::iter::empty()).unwrap();
         let framed = batch(nonce, 0, &recs);
         let log = std::fs::OpenOptions::new().write(true).open(log_path(&d, gen)).unwrap();
         log.write_all_at(&framed, 0).unwrap();
@@ -1870,5 +1896,36 @@ mod note_tests {
         assert_eq!(read_end(&d), Some(last));
         assert!(supers(&d).unwrap().notes == there);
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod record_limit_tests {
+    use super::*;
+
+    /// The length of a state record is stored as u32; past 4 GiB it would wrap and the reader would take a wrong
+    /// length. The size is checked where the record is written (`state_rec`) and before any change is made (`apply`).
+    /// A record that large needs about 200 million pages or 4 GiB of metadata, too much for a test to hand over, so
+    /// the size formula and its edge at the limit are checked here, and `state_rec` is asked for a record whose
+    /// computed size matches what it writes.
+    #[test]
+    fn a_state_record_over_the_u32_limit_is_refused() {
+        const OVERHEAD: usize = 4 + 1 + 8 + 8 + 8 + 8;
+        assert_eq!(OVERHEAD, 37);
+        // The formula matches what state_rec writes, for a record with metadata and pages.
+        let (meta, pages) = (b"metadata".as_slice(), vec![(1u64, 2u64, 3u32), (4, 5, 6)]);
+        let mut o = vec![];
+        state_rec(&mut o, 7, 8, meta, pages.iter().copied()).unwrap();
+        assert_eq!(o.len(), state_rec_len(meta.len(), pages.len()));
+        assert_eq!(u32::from_le_bytes(o[..4].try_into().unwrap()) as usize, o.len());
+        // At the edge: the largest number of pages whose record still fits, and one page more.
+        let fits = (u32::MAX as usize - OVERHEAD) / 20;
+        assert!(state_rec_len(0, fits) <= u32::MAX as usize, "the largest fitting record is refused");
+        assert!(state_rec_len(0, fits + 1) > u32::MAX as usize, "one page over the limit is accepted");
+        // Metadata alone can push a record over the limit.
+        assert!(state_rec_len(u32::MAX as usize - OVERHEAD, 0) <= u32::MAX as usize);
+        assert!(state_rec_len(u32::MAX as usize - OVERHEAD + 1, 0) > u32::MAX as usize);
+        // An empty record is far below the limit.
+        assert!(state_rec_len(0, 0) < u32::MAX as usize);
     }
 }
