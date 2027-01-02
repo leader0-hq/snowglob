@@ -174,6 +174,34 @@ unsafe fn ways(v: pid_t, dir: &std::path::Path) -> Vec<Way> {
     l
 }
 
+/// The options that a process behind `wall` may set of a socket, as (level, name): of all names to 300 at the first 300 levels. `child` as in
+/// `left_open`. By a descriptor that there isn't: Linux looks for it before it looks at the option, so nothing is set.
+pub fn options(child: &dyn Fn(&dyn Fn() -> i32) -> i32, wall: &dyn Fn()) -> Vec<(u32, u32)> {
+    const N: usize = 300;
+    // SAFETY: memory of its own that the child shares, as long as both use it; the calls have no effect.
+    unsafe {
+        let seen = mmap(std::ptr::null_mut(), N * N, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        assert_ne!(seen, MAP_FAILED);
+        let seen = seen.cast::<u8>();
+        let r = child(&|| {
+            wall();
+            for at in 0..N * N {
+                let (level, name) = ((at / N) as c_long, (at % N) as c_long);
+                seen.add(at).write(match e(syscall(SYS_setsockopt, -1, level, name, 0, 0)) {
+                    EBADF => 1,
+                    ENOPROTOOPT => 2,
+                    _ => 3,
+                });
+            }
+            0
+        });
+        let all = std::slice::from_raw_parts(seen, N * N).to_vec();
+        munmap(seen.cast(), N * N);
+        assert!(r == 0 && all.iter().all(|x| [1, 2].contains(x)), "ended by {r}, or an answer of another kind");
+        (0..N * N).filter(|at| all[*at] == 1).map(|at| ((at / N) as u32, (at % N) as u32)).collect()
+    }
+}
+
 /// Tries every way behind each of the walls. `child` runs something in a process of its own and returns the signal that ended
 /// it, or its exit code negated. Returns what still works, as "wall: way".
 pub fn left_open(child: &dyn Fn(&dyn Fn() -> i32) -> i32, walls: &[(&str, &dyn Fn())]) -> Vec<String> {

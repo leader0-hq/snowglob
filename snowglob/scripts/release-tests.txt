@@ -860,12 +860,14 @@ snowglob_crystal src/lib.rs vfs::tests::the_machines_name_is_in_etc_hosts
 snowglob_crystal src/lib.rs vfs::tests::what_is_no_list_of_hosts_is_left_alone
 snowglob_dome src/lib.rs broker::tests::a_confined_broker_has_no_capability_and_no_raw_socket
 snowglob_dome src/lib.rs broker::tests::a_pair_is_one_of_unix_streams
+snowglob_dome src/lib.rs broker::tests::a_socket_has_the_options_that_we_set_and_no_others
 snowglob_dome src/lib.rs broker::tests::files
 snowglob_dome src/lib.rs broker::tests::forbidden_calls
 snowglob_dome src/lib.rs broker::tests::no_port_is_taken
 snowglob_dome src/lib.rs broker::tests::of_the_internet_only_tcp_and_udp
 snowglob_dome src/lib.rs broker::tests::others_are_left_alone
 snowglob_dome src/lib.rs sandbox::tests::a_panic_in_a_child_is_seen
+snowglob_dome src/lib.rs sandbox::tests::a_socket_has_the_options_that_we_set_and_no_others
 snowglob_dome src/lib.rs sandbox::tests::filters_kill
 snowglob_dome src/lib.rs sandbox::tests::inherited_writable_descriptors_are_shut
 snowglob_dome src/lib.rs sandbox::tests::libraries_get_along

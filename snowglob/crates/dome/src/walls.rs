@@ -114,6 +114,23 @@ pub(crate) fn socket_rules(f: &mut Filter, netlink: bool, kind_error: i32) {
     f.on(SYS_socket, &rules);
 }
 
+/// What a socket may be told, as (level, name). Each process gets those that it sets, and the kernel's code behind all others stays unreached.
+pub(crate) type Options = [(i32, i32)];
+/// How long to wait for the other side, and no wait for more to send.
+pub(crate) const WAITS: &Options = &[(SOL_SOCKET, SO_RCVTIMEO), (SOL_SOCKET, SO_SNDTIMEO), (IPPROTO_TCP, TCP_NODELAY)];
+/// What the C library asks for when it looks for a name: to hear of errors, and one socket for both kinds of addresses. glibc gives up if
+/// it may not have the first two.
+pub(crate) const NAMES: &Options = &[(IPPROTO_IP, IP_RECVERR), (IPPROTO_IPV6, IPV6_RECVERR), (IPPROTO_IPV6, IPV6_V6ONLY)];
+/// Only these options may be set; of all others the answer is that there are none. Level and name are an int each for the kernel.
+pub(crate) fn option_rules(f: &mut Filter, lists: &[&Options]) {
+    let mut b = vec![];
+    for (level, name) in lists.iter().copied().flatten() {
+        b.extend([load(arg(1)), is(*level as u32, 0, 3), load(arg(2)), is(*name as u32, 0, 1), ret(ALLOW)]);
+    }
+    b.push(ret(errno(ENOPROTOOPT)));
+    f.on(SYS_setsockopt, &b);
+}
+
 pub(crate) fn socketpair_rules(f: &mut Filter) {
     let rules = [
         load(arg(0)),
