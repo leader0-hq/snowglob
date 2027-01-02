@@ -708,6 +708,7 @@ snowglob_base_edge src/lib.rs http::tests::nobody_is_served_before_the_start_is_
 snowglob_base_edge src/lib.rs http::tests::old_clients_get_plain_streams
 snowglob_base_edge src/lib.rs http::tests::rejects_malformed_and_smuggling
 snowglob_base_edge src/lib.rs http::tests::survives_noise
+snowglob_base_edge src/lib.rs http::tests::the_front_and_the_worker_read_the_same_request
 snowglob_base_edge src/lib.rs http::tests::the_gate_is_asked_once_for_a_body
 snowglob_base_edge src/lib.rs json::tests::json
 snowglob_base_edge src/lib.rs keys::tests::new_keys_are_unguessable_and_say_whose
