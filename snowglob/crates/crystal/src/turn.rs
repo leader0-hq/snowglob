@@ -222,8 +222,9 @@ impl K<'_> {
             }
             let t = self.task();
             let (check, in_sys) = (t.check, t.in_sys);
-            if check && in_sys && !t.tried {
-                // Linux looks for what a call waits for before it looks for signals: a child that ended, not EINTR.
+            if check && in_sys && (!t.tried || self.fifo_opens()) {
+                // Linux looks for what a call waits for before it looks for signals: a child that ended, not EINTR. An open at a FIFO
+                // whose other side came after that look has succeeded, too: begun again, it would miss a partner that is gone by now.
                 self.task_mut().tried = true;
                 self.syscall(true);
                 continue;

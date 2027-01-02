@@ -1427,10 +1427,14 @@ impl Machine {
     }
     /// A process stops. On Linux that ends the sleeps of its threads, and they begin their calls again when it goes on: they
     /// let go of their files now, and look their numbers up afresh then. A call that has done a part keeps what it has;
-    /// an open that waits at a FIFO has done none.
+    /// an open that waits at a FIFO has done none, but it has succeeded once the other side came.
     pub(crate) fn stop_calls(&mut self, pid: Pid) {
         for tid in self.procs.get(pid).map_or(vec![], |p| p.threads.clone()) {
-            if self.leaves_fifo(tid) {
+            let opened = self.tasks.get(tid).is_some_and(|t| {
+                let (nr, a) = crate::waits::call(t);
+                t.in_sys && self.fifo_opened(nr, a[2] as u32, t.done)
+            });
+            if !opened && self.leaves_fifo(tid) {
                 self.make_ready(tid);
             }
             if self.tasks.get(tid).is_some_and(|t| t.done == 0 && (!t.held.is_empty() || t.sending.is_some())) {

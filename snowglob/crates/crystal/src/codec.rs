@@ -668,6 +668,35 @@ mod tests {
         assert_eq!(read(1, true, false), None, "a pipe without a name");
         assert_eq!(read(9, true, true), None, "no pipe");
     }
+    /// A process stops while a thread of it waits for a writer at a FIFO. If none came, the thread leaves the FIFO and begins its open
+    /// again later. If one came, the open has succeeded, though the writer has gone again and the thread had no turn since: it stays
+    /// counted, or the pipe would end, and what was written into it.
+    #[test]
+    fn a_stop_leaves_an_open_whose_partner_came_as_it_is() {
+        for came in [false, true] {
+            with(|m| {
+                traced(m, |_, _| 0, 0);
+                let ino = m.fs.anon_inode(true).unwrap();
+                m.fs.incref(ino);
+                let mut pipe = crate::pipe::Pipe::named(1, ino);
+                (pipe.readers, pipe.ropens, pipe.wopens) = (1, 1, 7);
+                let p = m.pipes.insert(pipe);
+                let t = m.tasks.iter().next().unwrap().0;
+                asleep(m, t, call::OPENAT, 0, &[Chan::Fifo(p)]);
+                let done = (p as u64 + 1) << 32 | 7;
+                m.tasks.get_mut(t).unwrap().done = done;
+                if came {
+                    m.pipes.get_mut(p).unwrap().wopens += 1;
+                    m.wake(Chan::Fifo(p));
+                }
+                let pid = m.tasks.get(t).unwrap().pid;
+                m.stop_calls(pid);
+                let (now, run) = (m.tasks.get(t).unwrap().done, m.tasks.get(t).unwrap().run);
+                let readers = m.pipes.get(p).map(|p| p.readers);
+                assert_eq!((now, readers, run), if came { (done, Some(1), Run::Ready) } else { (0, None, Run::Ready) }, "came: {came}");
+            });
+        }
+    }
     /// A machine stored by a version that left the end of a TCP connection the number of a partner that was gone: it is read as an end
     /// whose partner has closed, and the socket that has that number now keeps its own partner. Two that have each other stay so.
     #[test]
