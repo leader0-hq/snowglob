@@ -1004,7 +1004,7 @@ mod tests {
             let lifted = workers_cpu(Duration::from_secs(3600), &[300, 590]);
             println!("workers' CPU per second: every 500 µs {regular:.3}, 300/590 µs {uneven:.3}, with the budget lifted {lifted:.3}");
             assert!(regular < share + 0.15 && uneven < share + 0.15, "the workers took {regular:.3} and {uneven:.3} of a core");
-            if lifted > share + 0.1 {
+            if lifted > share + 0.15 && lifted > uneven + 0.1 {
                 break;
             }
             assert!(t0.elapsed() < Duration::from_secs(60), "the control found nothing: {lifted:.3} of a core without the budget");
