@@ -165,7 +165,10 @@ fn span(level: u32) -> u64 {
     ensures n == 0 ==> *final(st) == *old(st),
         n != 0 && old(st).rc.contains_key(n) && old(st).rc[n] > 1 ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) }),
         n != 0 && old(st).wf() && old(st).empty(n) && old(st).rc[n] == 1 && old(st).level[n] == level ==>
-            *final(st) == old(st).removed(n)
+            *final(st) == old(st).removed(n),
+        n != 0 && old(st).wf() && old(st).rc.contains_key(n) && !old(st).empty(n) && old(st).rc[n] == 1 && old(st).level[n] == 0 && level == 0 ==>
+            final(st).rc =~= old(st).rc.remove(n) && final(st).kids =~= old(st).kids.remove(n) &&
+            final(st).level =~= old(st).level.remove(n)
     decreases level))]
 pub(crate) fn release(n: u32, level: u32) {
     if n == 0 {
@@ -176,10 +179,22 @@ pub(crate) fn release(n: u32, level: u32) {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
     let last = node_decref(n);
     if last {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if before.wf() && before.rc.contains_key(n) && !before.empty(n) && before.rc[n] == 1 && before.level[n] == 0 && level == 0 {
+                assert(last_decref(before, *st, n));
+                assert(st.kids =~= before.kids);
+                assert(st.level =~= before.level);
+                assert(st.rc =~= before.rc || st.rc =~= before.rc.insert(n, 0));
+            }
+        }
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             i <= FAN,
-            before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level ==> last_decref(before, *st, n)
+            before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level ==> last_decref(before, *st, n),
+            before.wf() && before.rc.contains_key(n) && !before.empty(n) && before.rc[n] == 1 && before.level[n] == 0 && level == 0 ==>
+                st.kids =~= before.kids && st.level =~= before.level &&
+                (st.rc =~= before.rc || st.rc =~= before.rc.insert(n, 0))
             decreases FAN - i))]
         while i < FAN {
             #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
@@ -213,6 +228,18 @@ pub(crate) fn release(n: u32, level: u32) {
             if before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level {
                 assert(*st == middle.removed(n));
                 lemma_remove_last(before, middle, *st, n);
+            }
+            if before.wf() && before.rc.contains_key(n) && !before.empty(n) && before.rc[n] == 1 && before.level[n] == 0 && level == 0 {
+                assert(middle.kids =~= before.kids);
+                assert(middle.level =~= before.level);
+                assert(middle.rc =~= before.rc || middle.rc =~= before.rc.insert(n, 0));
+                assert(before.rc.insert(n, 0).remove(n) =~= before.rc.remove(n));
+                assert(st.rc =~= middle.rc.remove(n));
+                assert(st.kids =~= middle.kids.remove(n));
+                assert(st.level =~= middle.level.remove(n));
+                assert(st.rc =~= before.rc.remove(n));
+                assert(st.kids =~= before.kids.remove(n));
+                assert(st.level =~= before.level.remove(n));
             }
         }
     }
