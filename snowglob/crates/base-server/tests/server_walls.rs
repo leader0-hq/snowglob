@@ -914,7 +914,13 @@ fn what_the_server_starts_first_is_prepared_as_the_server() {
 #[test]
 #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
 fn a_thread_before_the_first_processes_keeps_the_server_from_starting() {
-    for (name, extra) in [("one", &[][..]), ("multi", &["--multi"][..])] {
+    // Each must be refused by the look before the `fork`, not by the one that comes later, when the server confines itself: that one has
+    // another message with one tenant, and doesn't look without the sandbox.
+    let cases = [
+        ("one", &[][..], "cannot start the image helper: threads already run"),
+        ("multi", &["--multi", "--no-sandbox"][..], "threads already run"),
+    ];
+    for (name, extra, why) in cases {
         let dir = std::env::temp_dir().join(format!("snowglob-e2e-threaded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -929,6 +935,6 @@ fn a_thread_before_the_first_processes_keeps_the_server_from_starting() {
         let _ = child.kill();
         let said = String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!went_on && said.contains("threads already run") && said.contains("planted"), "{name}: {said}");
+        assert!(!went_on && said.contains(why) && said.contains("planted"), "{name}: {said}");
     }
 }
