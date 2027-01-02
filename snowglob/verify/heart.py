@@ -150,7 +150,7 @@ PROOFS = {
     },
     "map": {
         "file": "crates/flake/src/map.rs",
-        "count": 47,
+        "count": 48,
         # Whatever changes a count, or writes into a node, outside of the functions that the proof looks at, and where the store comes in.
         "makes": (("nodes().incref(", 2), ("nodes().decref(", 1), ("nodes().alloc(", 1), ("nodes().free(", 1), ("retain_raw(", 1), ("release_raw(", 2),
                   ("slots_mut(", 4), ("entry(", 5), ("own += ", 2), ("own -= ", 1), ("shared_is_ours()", 2)),
@@ -164,6 +164,10 @@ PROOFS = {
             ("a shared node is taken for ours", "    if !u {\n", "    if false {\n", "own"),
             ("the slot keeps naming the shared node", "        let n = new_node(&from);\n        *slot = n;\n", "        let n = new_node(&from);\n", "own"),
             ("the last reference is given up where it was not the last", "    if last {\n", "    if true {\n", "release"),
+            ("a last empty node is not freed", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        node_free(n);\n", "", "release"),
+            ("a last empty node frees another node", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        node_free(n);\n", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        node_free(0);\n", "release"),
+            ("a last empty node drops a frame", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        node_free(n);\n", "        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        frame_decref(2);\n        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]\n        node_free(n);\n", "release"),
+            ("a last empty node invents a child", "            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]\n            let c = child(n, i);\n", "            let c = 2;\n", "release"),
             ("a copied node is not hung into its parent", "set_child(n, d, c);", "set_child(n, d, 0);", "leaf_mut"),
             ("a new node is hung in only where it is the old one", "            if c != was {\n", "            if c == was {\n", "leaf_mut"),
             ("one level short on the way down", "        while level > 0 {\n            #[cfg(verus_keep_ghost)]\n            proof! { lemma_fan(); }",

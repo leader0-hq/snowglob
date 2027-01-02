@@ -32,6 +32,9 @@ def step(text, name):
 
 def problems(text):
     out = []
+    ordering = step(job(text, "ordering"), "The ordering models and their controls")
+    if "scripts/ordering.sh" not in ordering or "ulimit -c 0" not in ordering:
+        out.append("ordering: the night job does not run the models and their controls with core dumps disabled")
     perf = step(job(text, "perf-gate"), "Keep this night's commit for the next")
     if CHOWN not in perf or perf.index(CHOWN) > perf.index("mkdir -p target/last-night-sha"):
         out.append("perf-gate: target is not handed back before the cache directory is written")
@@ -71,9 +74,9 @@ def problems(text):
 
 def ci_problems(text):
     selections = re.findall(r"scripts/check\.sh fast --only ([^\s\\]+)", text)
-    needed = {"night", "native-runner"}
+    needed = {"night", "native-runner", "ordering-lines"}
     if not any(needed <= set(s.split(",")) for s in selections):
-        return ["ci: lint does not run night and native-runner"]
+        return ["ci: lint does not run night, native-runner and ordering-lines"]
     return []
 
 
@@ -90,6 +93,7 @@ def remove_setup(text, name):
 
 def controls(text):
     return [
+        ("ordering", text.replace("scripts/ordering.sh", "true", 1)),
         ("perf-gate", remove_last(text, f"          {CHOWN} 2> /dev/null || true\n")),
         ("memory", remove_last(text, f"          {SCORE} || exit 1\n")),
         ("memory fail-closed", text.replace(f"{SCORE} || exit 1", SCORE, 1)),
@@ -124,10 +128,10 @@ def main(argv):
         found = problems(planted)
         print(f"{'ok   ' if found else 'WRONG'} {name}: {found[0] if found else 'not found'}")
         wrong += not found
-    planted_ci = CI_WORKFLOW.read_text().replace(",night,native-runner", "", 1)
-    found = ci_problems(planted_ci)
-    print(f"{'ok   ' if found else 'WRONG'} ci lint: {found[0] if found else 'not found'}")
-    wrong += not found
+    for gone in (",night,native-runner", ",ordering-lines"):
+        found = ci_problems(CI_WORKFLOW.read_text().replace(gone, "", 1))
+        print(f"{'ok   ' if found else 'WRONG'} ci lint without {gone[1:]}: {found[0] if found else 'not found'}")
+        wrong += not found
     print("ALL FOUND" if not wrong else f"{wrong} NOT FOUND")
     return bool(wrong)
 

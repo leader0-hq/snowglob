@@ -7,7 +7,7 @@ A piece says for which file, which sizes and under which [assumptions](ASSUMPTIO
 |---|---|---|---|
 | [place/](place/README.md) | A new confined process gets shared pages only after all of them were wiped, and nobody else's | Verus, on the shipped `place.rs` | `heart`, `heart-planted` |
 | [pagestate/](pagestate/README.md) | A private page is written to only where the page map has it and only by the one who has it alone, and a page that got another frame is reported | Verus, on the shipped `pagestate.rs` | `heart`, `heart-planted` |
-| [map/](map/README.md) | The page map counts references exactly when it copies a shared node, every node on the way to a page that is written is ours alone, and `is_owned` says yes only for a page whose frame and nodes have one reference. The first piece under `pagestate`; what is left is in its README | Verus, on the shipped `map.rs` | `heart`, `heart-planted` |
+| [map/](map/README.md) | The page map counts references exactly when it copies a shared node, every node on the way to a page that is written is ours alone, `is_owned` says yes only for a page whose frame and nodes have one reference, and releasing a last reference to an empty node removes exactly that node. The first piece under `pagestate`; what is left is in its README | Verus, on the shipped `map.rs` | `heart`, `heart-planted` |
 | [pages/](pages/README.md) | A **model**, not the code: no program sees a page that isn't its own, while others fork, unmap, end and are copied | TLC | `model` |
 | [wal/](wal/README.md) | A **model**, not the code: an acknowledged write is never lost, recovery never invents a record, and a failed checkpoint never loses the newest acknowledged state, across crashes | TLC | `walmodel` |
 | [pages/trace.py](pages/README.md#the-way-of-the-real-kernel) | A real run of our kernel is one that the model can go | TLC | part `model` of `tests/native/test.sh` |
@@ -19,7 +19,7 @@ A piece says for which file, which sizes and under which [assumptions](ASSUMPTIO
 | Tool | Version | From |
 |---|---|---|
 | Verus, Z3 | 0.2026.12.23, 4.16.0 | built from source; Z3 from PyPI |
-| Kani | 0.69.0 | crates.io and its GitHub release |
+| Kani, Z3 | 0.69.0, 4.16.0 | crates.io and Kani's GitHub release; Z3 from PyPI. Crystal's arithmetic proofs use Z3 |
 | TLC (TLA+) | 1.8.0, cc8aa01 | built from source. It takes the place of Quint, which fetches its checker from a GitHub release while running, without a hash of ours |
 
 **A proof whose inputs are unchanged isn't run again.** Each keeps its answer by the contents of everything it reads, its command, its program and the prover: `edges/kani.py` in `~/.cache/snowglob-kani`, `heart.py` with its planted faults and `pages/run.py` in `~/.cache/snowglob-proofs` ([proven.py](proven.py), `SNOWGLOB_PROOF_CACHE`). Kept is only what was as expected, and it is judged again each time; the output says "(as before)". `--no-cache` or `SNOWGLOB_PROOFS_ANEW=1` asks the prover again. `edges/kani-test.py` and `proven-test.py` (step `tools` of `check.sh`) try what must change the key. `heart.py` compares the text of the shipped files with the doors on every run, kept or not.

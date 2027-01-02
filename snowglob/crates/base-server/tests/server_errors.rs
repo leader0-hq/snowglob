@@ -120,12 +120,12 @@ fn http_parser_errors_share_the_envelope() {
     let s = Server::new("error-parser", "off");
     let long = format!("GET / HTTP/1.1\r\nHost: x\r\nA: {}\r\n\r\n", "x".repeat(20_000));
     let cases: &[(&str, &[u8], u16)] = &[
-        ("malformed request line", b"GET  / HTTP/1.1\r\n\r\n", 400),
+        ("malformed request line", b"GET  / HTTP/1.1\r\nHost: x\r\n\r\n", 400),
         ("duplicate Host", b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", 400),
         ("HTTP version", b"GET / HTTP/2.0\r\n\r\n", 505),
-        ("transfer encoding", b"GET / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n", 501),
+        ("transfer encoding", b"GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n", 501),
         ("body limit", b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\nContent-Length: 8388609\r\n\r\n", 413),
-        ("chunk framing", b"POST /v1/sessions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n\r\n", 400),
+        ("chunk framing", b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n\r\n", 400),
         ("head limit", long.as_bytes(), 431),
     ];
     for (name, request, status) in cases {

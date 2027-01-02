@@ -2874,6 +2874,175 @@ fn an_image_that_cannot_be_stored_is_not_used() {
     }
 }
 
+const TASK_SCOPE: &str = "SNOWGLOB_TEST_MULTI_TASK_SCOPE";
+
+fn task_scope(name: &str, control: bool) -> Option<String> {
+    let me = std::env::current_exe().unwrap();
+    let max = "TasksMax=256";
+    // SAFETY: a plain query.
+    let user = ["--user"].iter().filter(|_| unsafe { libc::geteuid() } != 0);
+    let mut c = Command::new("systemd-run");
+    c.args(user).args(["--scope", "--quiet", "-p", max, "--"]).arg(me);
+    c.args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"]).env(TASK_SCOPE, "1");
+    if control {
+        c.env("PK_NOSPLIT", "1");
+    } else {
+        c.env_remove("PK_NOSPLIT");
+    }
+    match c.output() {
+        Ok(o) => Some(String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)),
+        Err(e) => {
+            not_run(&format!("no systemd-run: {e}"));
+            None
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn multi_tenants_split_the_task_limit() {
+    if std::env::var_os(TASK_SCOPE).is_none() {
+        let Some(out) = task_scope("multi_tenants_split_the_task_limit", false) else { return };
+        if !out.contains("TASKS_MULTI begin") {
+            not_run(&format!("systemd-run made no scope: {}", out.lines().next().unwrap_or("")));
+            return;
+        }
+        assert!(out.contains("TASKS_MULTI ok"), "{out}");
+        return;
+    }
+    println!("TASKS_MULTI begin");
+    multi_task_scenario(false);
+}
+
+#[test]
+#[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA: check.sh, step controls"]
+fn multi_tenant_task_sharing_has_a_control() {
+    if !switches() {
+        return;
+    }
+    if std::env::var_os(TASK_SCOPE).is_none() {
+        let Some(out) = task_scope("multi_tenant_task_sharing_has_a_control", true) else { return };
+        if !out.contains("TASKS_MULTI begin") {
+            not_run(&format!("systemd-run made no scope: {}", out.lines().next().unwrap_or("")));
+            return;
+        }
+        assert!(out.contains("TASKS_MULTI control ok"), "{out}");
+        return;
+    }
+    println!("TASKS_MULTI begin");
+    multi_task_scenario(true);
+}
+
+fn multi_task_scenario(control: bool) {
+    let Some(root) = data(if control { "multi-tasks-control" } else { "multi-tasks" }) else { return };
+    let local_dir = snowglob_base_server::front::tenant_dir(&root, "local");
+    let quiet_dir = snowglob_base_server::front::tenant_dir(&root, "quiet");
+    for d in [&local_dir, &quiet_dir] {
+        std::fs::create_dir_all(d).unwrap();
+        let _ = Command::new("cp").arg("-rl").arg(root.parent().unwrap().join("blobs")).arg(d.join("blobs")).status();
+    }
+    let (local_key, quiet_key, port) = (key_of(&local_dir, "local"), key_of(&quiet_dir, "quiet"), port());
+    let mut command = Command::new(SNOWGLOB);
+    if control {
+        command.env("PK_NOSPLIT", "1");
+    }
+    let _s = serve_by(
+        command,
+        &root,
+        port,
+        &local_key,
+        &["--multi", "--image", "python:3.12-alpine", "--memory-mib", "128", "--tenant-mib", "1024"],
+    );
+    if !quiet_dir.join("blobs").is_dir() {
+        let _ = Command::new("cp").arg("-rl").arg(local_dir.join("blobs")).arg(quiet_dir.join("blobs")).status();
+    }
+    let host = format!("127.0.0.1:{port}");
+    let mut quiet = Client::new(&host, &quiet_key).unwrap();
+    quiet.deadline(Duration::from_secs(5)).unwrap();
+    let started_template = Instant::now();
+    loop {
+        if let Ok((_, b)) = quiet.call("GET", "/v1/templates/default", b"") {
+            if J::parse(&b).unwrap().get("template").get("status").str() == Some("ready") {
+                break;
+            }
+        }
+        assert!(started_template.elapsed() < Duration::from_secs(400), "the quiet tenant got no template");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fn call(client: &mut Client, session: &str, command: &str) -> std::io::Result<(u16, Vec<u8>)> {
+        let q = snowglob_base_server::obj! {"command" => command, "create_if_missing" => true}.to_string();
+        client.call("POST", &format!("/v1/sessions/{session}/exec"), q.as_bytes())
+    }
+    call(&mut quiet, "quiet", "echo ready").unwrap();
+    let mut local = Client::new(&host, &local_key).unwrap();
+    local.deadline(Duration::from_secs(10)).unwrap();
+    let limit = snowglob_flurry::host::task_limit().map_or(256, |(n, _)| n).min(4096);
+    let machines = (3 * limit / 16 + 8) as usize;
+    let mut started = 0;
+    for i in 0..machines {
+        let r = call(&mut local, &format!("busy{i}"), "(while sleep 1; do date > /tmp/file; done) >/dev/null 2>&1 &");
+        match r {
+            Ok((200, _)) => started += 1,
+            r if !control => panic!("busy machine {i} did not start: {r:?}"),
+            _ => {}
+        }
+    }
+    assert!(started > 0, "no busy machine started");
+    if !control {
+        assert_eq!(started, machines, "only {started} of {machines} busy machines started");
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let driver = {
+        let (stop, turns, host, key) = (stop.clone(), turns.clone(), host.clone(), local_key.clone());
+        std::thread::spawn(move || {
+            let mut i = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok(mut c) = Client::new(&host, &key) else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                c.deadline(Duration::from_secs(4)).unwrap();
+                if call(&mut c, &format!("busy{i}"), "cat /tmp/file >/dev/null").is_ok_and(|(st, _)| st == 200) {
+                    turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                i = (i + 1) % started;
+            }
+        })
+    };
+    let warming = Instant::now();
+    while turns.load(std::sync::atomic::Ordering::Relaxed) < started && warming.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let warmed = turns.load(std::sync::atomic::Ordering::Relaxed) >= started;
+    let mut longest = Duration::ZERO;
+    let mut answered = 0;
+    for _ in 0..5 {
+        let mut c = Client::new(&host, &quiet_key).unwrap();
+        c.deadline(Duration::from_secs(4)).unwrap();
+        let t = Instant::now();
+        let r = call(&mut c, "quiet", "echo ok");
+        longest = longest.max(t.elapsed());
+        if r.is_ok_and(|(st, b)| st == 200 && J::parse(&b).unwrap().get("result").get("output").str() == Some("ok\n")) {
+            answered += 1;
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    driver.join().unwrap();
+    let turns = turns.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "TASKS_MULTI control {control}: {started} busy machines, {turns} busy turns, warmed {warmed}, {answered}/5 quiet answers, longest {longest:?}"
+    );
+    if control {
+        assert!(answered < 5, "the control gave one tenant the whole limit and the quiet tenant was unharmed");
+        println!("TASKS_MULTI control ok");
+    } else {
+        assert!(warmed, "only {turns} of {started} busy machines answered while warming");
+        assert_eq!(answered, 5, "the quiet tenant lost answers: {answered}/5, longest {longest:?}");
+        println!("TASKS_MULTI ok");
+    }
+}
+
 /// Behind a front, each tenant has its own rules, broker and log, or none; the way there is the confined one of production.
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
@@ -3517,11 +3686,28 @@ fn idle_frames(kept: bool) {
     let j = J::parse(&b).unwrap();
     assert_eq!(st, 200, "{j}");
     let live = j.get("live_frames_kib").u64().unwrap();
-    let status = std::fs::read_to_string(format!("/proc/{}/status", s.0.id())).unwrap();
-    let shared: u64 =
-        status.lines().find_map(|l| l.strip_prefix("RssShmem:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap();
+    // Frames with memory: the server's pages of the file of frames. Not all of its shared memory (RssShmem), which also has the
+    // pages that it shares with its confined processes, in two files of their own (flurry's place.rs). Where those have no page,
+    // Linux makes one for whoever reads there, also through /proc/PID/mem: on GitHub's runners a process of theirs (provjobd) reads
+    // the first 8 MiB of each of our mappings so, and the two files held 13.5 MiB beyond their 72 kB (night runs 53235206888 and
+    // 53269004270, traced at shmem_fault), none of it frames.
+    let smaps = std::fs::read_to_string(format!("/proc/{}/smaps", s.0.id())).unwrap();
+    let (mut shared, mut places, mut file) = (0, 0, "");
+    for l in smaps.lines() {
+        if l.split_whitespace().next().is_some_and(|w| w.contains('-') && !w.ends_with(':')) {
+            file = l.split_whitespace().nth(5).unwrap_or("");
+        } else if let Some(v) = l.strip_prefix("Rss:") {
+            let kib: u64 = v.trim().trim_end_matches("kB").trim().parse().unwrap();
+            match file {
+                "/memfd:frames" => shared += kib,
+                "/memfd:ctl" | "/memfd:cmd" => places += kib,
+                _ => {}
+            }
+        }
+    }
     let over = shared.saturating_sub(live);
-    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory", live >> 10, shared >> 10);
+    eprintln!("an idle server: {} MiB of live frames, {} MiB of frames with memory, {places} KiB of places", live >> 10, shared >> 10);
+    assert!(shared > 0, "no mapping of the file of frames in\n{smaps}");
     if kept {
         assert!(over > 16 << 10, "the control: only {} MiB beyond the live frames", over >> 10);
     } else {

@@ -113,6 +113,8 @@ native_runner() {
     python3 -I tests/native/runner-test.py && python3 -I tests/native/runner-test.py --plant &&
         python3 -I tests/native/sockets/seq-test.py && python3 -I tests/native/sockets/seq-test.py --plant
 }
+# Whether the models of step ordering still follow the code, without running them, and whether a change of that code is noticed.
+ordering_lines() { scripts/ordering.sh --lines && python3 -I tests/ordering-test.py; }
 night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
@@ -219,7 +221,7 @@ controls() {
     ! has storage || cargo test "${how[@]}" -p snowglob-storage --features hostile --lib "${r[@]}" --exact \
         image::tests::without_the_sum_changed_files_are_read staged::tests::with_the_oldest_forgotten_a_lost_position_is_noticed wal::tests::a_reserve_that_is_not_given_back_is_noticed \
         wal::tests::a_flood_that_holds_up_others_is_noticed wal::tests::more_in_memory_than_was_given_is_noticed \
-        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed || rc=1
+        wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
@@ -244,7 +246,8 @@ controls() {
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --test fair --test mapped --test copies --test review3_shared --test server_crash --test server_store --test server_stops \
         --test server_access --test server_backtrace --test server_walls --test server_errors --test server_sessions --test first --test review4_outlives_control "${r[@]}" --exact \
         other_orders_are_late_or_unfair other_limits_hold_and_without_them_it_is_noticed a_kernel_that_writes_to_shared_pages_is_noticed \
-        a_copy_beside_a_turn_ends_the_machine a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
+        a_copy_beside_a_turn_ends_the_machine a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it \
+        a_write_to_a_page_shared_by_a_read_back_is_noticed review3_a_copy_that_leaves_rights_to_write_through_shared_mappings_is_noticed \
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
         a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys without_turns_busy_guests_are_noticed with_machines_on_the_connections_thread_a_stuck_one_is_noticed \
@@ -254,11 +257,14 @@ controls() {
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
-        internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on || rc=1
+        internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on ephemeral_listener_controls_are_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
         front::tests::tenants_that_are_admitted_before_their_start_are_noticed \
+        front::tests::the_control_gives_a_new_tenant_the_whole_task_limit \
+        api::tests::a_template_that_is_gone_after_a_build_is_not_indexed \
+        session::tests::coming_counters_never_wrap_during_concurrent_updates \
         serve::tests::a_server_that_may_write_beside_its_socket_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
@@ -349,6 +355,7 @@ step controls-named 1 '' controls_named
 step unsafe 1 '' unsafe_list
 step native-runner 1 '' native_runner
 step night 1 '' night
+step ordering-lines 1 '' ordering_lines
 step tools 1 '' tools
 step release-scripts 1 '' release_scripts
 step licences 1 '' licences

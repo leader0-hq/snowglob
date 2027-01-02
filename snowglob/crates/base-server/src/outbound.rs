@@ -529,7 +529,9 @@ impl Outbound {
     pub fn rewound(&self, cell: &Cell) {
         self.note(cell, ToBroker::Rewind { session: cell.sid, what: "went back".into() })
     }
-    /// The session is deleted.
+    /// The session is deleted. Its connections are found by `sid`, which is 0 for every ephemeral machine: that closes nothing of another
+    /// one only because an ephemeral machine has no `access` and so no connections here. If it ever gets some, find them by the cell, as
+    /// `Net::unbind` does.
     pub fn end(&self, cell: &Cell) {
         lock(&self.m).end(cell.sid);
         self.bell.ring();

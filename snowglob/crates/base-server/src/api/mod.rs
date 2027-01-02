@@ -69,7 +69,7 @@ fn manager(k: &Key) -> Result<(), Fail> {
     if k.may_manage() {
         Ok(())
     } else {
-        fail(403, "this key may not manage its tenant: sign-in, keys and templates are for keys made with \"manage\"")
+        fail(403, "this key may not manage its tenant: the console, keys and changes of templates are for keys made with \"manage\"")
     }
 }
 /// Building and deleting templates manages the tenant; listing and reading them doesn't.
@@ -380,11 +380,15 @@ impl Api {
         }
     }
     /// Run on the thread that may use the file system, and wait.
-    fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> T {
-        let ch = Arc::new(Chan::default());
-        let c2 = ch.clone();
-        self.hub.defer(move |h| c2.send(f(h)));
-        ch.recv(Duration::from_secs(60)).expect("clerk is running")
+    fn on_clerk<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static) -> Result<T, Fail> {
+        self.on_clerk_for(f, Duration::from_secs(60))
+    }
+    fn on_clerk_for<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Hub>) -> T + Send + 'static, timeout: Duration) -> Result<T, Fail> {
+        let (tx, rx) = mpsc::channel();
+        self.hub.defer(move |h| {
+            let _ = tx.send(f(h));
+        });
+        rx.recv_timeout(timeout).map_err(|_| (503, "the clerk did not answer".into()))
     }
 }
 
@@ -481,6 +485,35 @@ mod tests {
             assert!(r.is_ok());
         });
     }
+    #[test]
+    fn a_failed_clerk_task_does_not_panic_its_caller() {
+        let (a, _) = served();
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            a.on_clerk_for(|_| -> () { panic!("planted clerk failure") }, Duration::from_millis(10))
+        }));
+        assert!(answer.is_ok(), "the clerk's panic reached its caller");
+        assert_eq!(answer.unwrap().unwrap_err().0, 503);
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_template_that_is_gone_after_a_build_is_not_indexed() {
+        if snowglob_flake::switch("PK_TEMPLATE_GONE").is_err() {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "api::tests::a_template_that_is_gone_after_a_build_is_not_indexed", "--nocapture", "--test-threads=1"]);
+            let o = c.env("PK_TEMPLATE_GONE", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{said}");
+            return;
+        }
+        let (a, _) = served();
+        let mut req = Request::default();
+        req.body = br#"{"name":"new","image":"local:x"}"#.to_vec();
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.templates(Templates::Build, &req)));
+        assert!(answer.is_ok(), "a missing template panicked the response");
+        assert_eq!(answer.unwrap().unwrap_err().0, 404);
+    }
+
     /// A server without files whose template is the scripted machine, and a key of it.
     fn served() -> (Arc<Api>, Arc<Key>) {
         use crate::vm::{fake::Fake, Slot, Vm};

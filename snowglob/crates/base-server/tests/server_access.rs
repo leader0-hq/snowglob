@@ -1171,8 +1171,14 @@ fn only_a_key_that_may_manage_signs_in_and_manages() {
     for (method, path, body) in [
         ("GET", "/api/console/keys", ""),
         ("POST", "/api/console/keys", "{\"label\":\"x\"}"),
+        ("GET", "/api/console/usage", ""),
+        ("GET", "/api/console/stats", ""),
+        ("GET", "/api/console/sessions", ""),
+        ("POST", "/api/console/playground", "{\"code\":\"1\"}"),
+        ("POST", "/api/console/burst", "{\"count\":1}"),
         ("DELETE", "/v1/templates/none", ""),
         ("DELETE", "/api/console/templates/none", ""),
+        ("DELETE", "/api/console/sessions/mine", ""),
     ] {
         assert_eq!(p.call(method, path, body.as_bytes()).unwrap().0, 403, "a plain key: {method} {path}");
     }
@@ -1245,7 +1251,15 @@ fn sign_in_and_out_only_from_our_own_pages() {
     let cookie = r.split("snowglob_session=").nth(1).unwrap().split(';').next().unwrap();
     let made = |head: &str| ask("/v1/sessions", &format!("{head}Cookie: snowglob_session={cookie}\r\n"), "{}");
     assert_eq!(made(&ours), "200");
-    assert_ne!(made("Origin: null\r\n"), "200", "no Host, and an Origin without a host");
+    // HTTP/1.1 without a Host is refused before anybody looks at the Origin; HTTP/1.0 may come without one.
+    assert_eq!(made("Origin: null\r\n"), "400", "no Host");
+    let old = |head: &str| {
+        let r =
+            raw(s.port, &format!("POST /v1/sessions HTTP/1.0\r\n{head}Cookie: snowglob_session={cookie}\r\nContent-Length: 2\r\n\r\n{{}}"));
+        r.split(' ').nth(1).unwrap().to_string()
+    };
+    assert_eq!(old(&ours), "200", "the control: HTTP/1.0 from our page");
+    assert_eq!(old("Origin: null\r\n"), "403", "no Host, and an Origin without a host");
 }
 
 /// Without `--public-url` the server itself is what browsers reach, and it speaks plain http: a page is ours only if its `Origin` is

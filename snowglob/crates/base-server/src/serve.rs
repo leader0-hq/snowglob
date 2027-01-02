@@ -50,6 +50,41 @@ pub fn files() -> usize {
         usize::try_from(r.rlim_cur).unwrap_or(usize::MAX)
     }
 }
+fn tasks_for(live: u64, each: u64) -> u64 {
+    live.saturating_mul(each).div_ceil(3).saturating_mul(4)
+}
+
+fn tasks_needed() -> u64 {
+    let each = snowglob_flurry::host::NCPU.load(std::sync::atomic::Ordering::Relaxed) + 1;
+    tasks_for(snowglob_flurry::host::live(), each)
+}
+
+pub(crate) fn task_share(current: u64, needed: u64, requested: u64) -> u64 {
+    if requested < crate::front::TASK_FLOOR || requested < current && needed > requested {
+        current
+    } else {
+        requested.max(1)
+    }
+}
+
+/// The number of the last share that `give_tasks` took or refused.
+static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn give_tasks(requested: u64, seq: u64) {
+    use std::sync::atomic::Ordering::{Relaxed, Release};
+    let current = snowglob_flurry::host::TASKS.load(Relaxed);
+    snowglob_flurry::host::TASKS.store(task_share(current, tasks_needed(), requested), Relaxed);
+    // After the share: a report that names this number has the share that answers it.
+    ANSWERED.store(seq, Release);
+}
+
+/// The number of the last share answered, read before the share.
+fn tasks_answered() -> (u64, u64) {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
+    let seq = ANSWERED.load(Acquire);
+    (seq, snowglob_flurry::host::TASKS.load(Relaxed))
+}
+
 /// Block termination signals in this thread and all it starts, allow many descriptors, and take
 /// orphaned descendants back from the host's PID 1. Call it before starting helpers or confining
 /// the process: the setting is not inherited by the helpers, which keep their own wait rules.
@@ -224,18 +259,21 @@ pub fn listen(at: SocketAddr) -> io::Result<TcpListener> {
     }
     Ok(l)
 }
+/// The rules for the outside of `tenant`'s server, if it has any: a directory of them has a file for each tenant that has some, and a file
+/// is for every tenant. The front's starter asks the same, for the front's count of what a worker holds.
+pub(crate) fn rules_of(rules: &std::path::Path, tenant: &str) -> Option<PathBuf> {
+    if !rules.is_dir() {
+        return Some(rules.to_path_buf());
+    }
+    let r = rules.join(format!("{tenant}.json"));
+    r.exists().then_some(r)
+}
 /// What the broker of this server needs, if it may have one.
 fn network(cfg: &Cfg, o: &Options, port: u16) -> io::Result<Option<crate::outbound::Setup>> {
     let Some((rules, user)) = &o.network else { return Ok(None) };
     let data = cfg.data.as_deref().ok_or_else(|| io::Error::other("--network needs a data directory"))?;
     let tenant = o.worker.as_deref().unwrap_or("local");
-    let mut rules = std::path::absolute(rules)?;
-    if rules.is_dir() {
-        rules.push(format!("{tenant}.json"));
-        if !rules.exists() {
-            return Ok(None);
-        }
-    }
+    let Some(rules) = rules_of(&std::path::absolute(rules)?, tenant) else { return Ok(None) };
     // SAFETY: a plain query.
     if unsafe { libc::geteuid() } == 0 && user.is_none() {
         let why = "the broker of the outbound network does not run as root; give it a user of its own: --network-user UID[:GID]";
@@ -350,6 +388,14 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();
+        if !crate::front::no_split() {
+            let mut part = Default::default();
+            match crate::front::recv_link(l, &mut part) {
+                Some(crate::front::FromFront::Tasks(n, seq)) => give_tasks(n, seq),
+                Some(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "the first word from the front is not a task share")),
+                None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the front gave no task share")),
+            }
+        }
     }
     let l = if link.is_none() { Some(listen(o.listen)?) } else { None };
     let at = l.as_ref().map_or(Ok(o.listen), |l| l.local_addr())?;
@@ -487,7 +533,12 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     // The control, PK_NOSPLIT=1: as before, it tells nothing, and counts all spare frames that may be.
     if let Some(l) = link.as_ref().filter(|_| !crate::front::no_split()) {
         let (l, h) = (l.try_clone()?, hub.clone());
-        std::thread::Builder::new().name("tell".into()).spawn(move || crate::front::tell(l, || h.holds()))?;
+        std::thread::Builder::new().name("tell".into()).spawn(move || {
+            crate::front::tell(l, || {
+                let (seq, share) = tasks_answered();
+                crate::front::Report { memory: h.holds(), needed: tasks_needed(), seq, share }
+            })
+        })?;
     }
     std::thread::Builder::new().name("accept".into()).spawn(move || match (l, link) {
         (Some(l), _) => pool.accept(l),
@@ -497,6 +548,7 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
                 match m {
                     crate::front::FromFront::Connection(s) => pool.enter(s),
                     crate::front::FromFront::Limit(kib) => given.give(kib),
+                    crate::front::FromFront::Tasks(n, seq) => give_tasks(n, seq),
                 }
             }
             gone.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -529,6 +581,33 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_task_share_never_drops_below_the_current_need() {
+        assert_eq!(super::task_share(512, 600, 256), 512, "a reduction below the need is refused");
+        assert_eq!(super::task_share(512, 0, 64), 512, "a reduction below the minimum is refused");
+        assert_eq!(super::task_share(512, 128, 256), 256, "a safe reduction is applied");
+        assert_eq!(super::task_share(128, 128, 256), 256, "an increase is applied");
+        for each in 2..=9 {
+            for live in 0..1000 {
+                let needed = super::tasks_for(live, each);
+                let allowed = (needed / 4 * 3 / each).max(1);
+                assert!(allowed >= live, "{live} processes of {each} tasks need {needed}, which allows {allowed}");
+            }
+        }
+    }
+
+    /// The worker and the front's starter find the same rules for the outside: in a directory the file of the tenant, if there is
+    /// one; a file is everybody's.
+    #[test]
+    fn the_rules_of_a_tenant_are_its_file_or_everybodys() {
+        let dir = std::env::temp_dir().join(format!("snowglob-rules-of-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), "{}").unwrap();
+        assert_eq!(super::rules_of(&dir, "a"), Some(dir.join("a.json")));
+        assert_eq!(super::rules_of(&dir, "b"), None);
+        assert_eq!(super::rules_of(&dir.join("a.json"), "b"), Some(dir.join("a.json")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     /// Connections that come faster than one thread accepts them wait in the listener's queue. A full queue drops a new one, whose
     /// client tries again only a second later: so the queue holds more than a burst of clients at once.
     #[test]

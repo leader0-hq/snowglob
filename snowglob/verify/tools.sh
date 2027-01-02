@@ -66,6 +66,14 @@ kani() {
     curl -sSfL -o "$work/crate" "https://static.crates.io/crates/kani-verifier/kani-verifier-$KANI.crate"
     is "$work/crate" $KANI_CRATE
     env -u RUSTUP_TOOLCHAIN cargo install -q --locked --root "$to/kani" kani-verifier@$KANI
+    python3 -m pip download -q --no-deps --only-binary :all: --python-version 3.11 --platform manylinux_2_27_x86_64 -d "$work/kani-z3" "z3-solver==$Z3.0"
+    is "$work"/kani-z3/*.whl $Z3_WHEEL
+    python3 -I - "$work"/kani-z3/*.whl "$to/kani/bin/z3" <<'PY'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+open(sys.argv[2], "wb").write(z.read(next(n for n in z.namelist() if n.endswith("/bin/z3"))))
+PY
+    chmod +x "$to/kani/bin/z3"
     curl -sSfL -o "$work/kani.tar.gz" "https://github.com/model-checking/kani/releases/download/kani-$KANI/kani-$KANI-x86_64-unknown-linux-gnu.tar.gz"
     is "$work/kani.tar.gz" $KANI_BUNDLE
     env -u RUSTUP_TOOLCHAIN KANI_HOME=$to/kani/home "$to/kani/bin/cargo-kani" setup --use-local-bundle "$work/kani.tar.gz"

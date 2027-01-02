@@ -2,7 +2,7 @@
 use super::{frames, Frame, Unread, PAGE_SIZE};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 pub trait Source: Send + Sync {
     /// Fill in page `key`. `false`: it cannot be read. The page stays cold: others who share it are told too.
@@ -38,10 +38,31 @@ struct Part {
     left: u64,
     from: Arc<From>,
     first: usize,
+    /// Other files that have some of these pages too (`also`). Goes with the last cold page, so it says nothing of a frame's next owner.
+    /// Not empty for pages that were ever shared that way, though those files may be gone.
+    also: Vec<Also>,
 }
 impl Part {
+    fn at(&self, bit: u32) -> usize {
+        self.first + (self.all & ((1 << bit) - 1)).count_ones() as usize
+    }
     fn place(&self, bit: u32) -> Place {
-        (self.from.source.clone(), self.from.keys[self.first + (self.all & ((1 << bit) - 1)).count_ones() as usize])
+        (self.from.source.clone(), self.from.keys[self.at(bit)])
+    }
+}
+/// The pages `mask` are there as well, the first of them with the key at `first`. It keeps no file open: `Kept` does.
+#[derive(Clone)]
+struct Also {
+    from: Weak<From>,
+    mask: u64,
+    first: usize,
+}
+/// Keeps a file open of which perhaps no page is read now, for pages that may have to be read from it later (`move_away`).
+pub struct Kept(Arc<From>);
+impl Kept {
+    /// Whether a page that is read from elsewhere is noted to be there too.
+    pub fn is_noted(&self) -> bool {
+        Arc::weak_count(&self.0) > 0
     }
 }
 const SHARDS: usize = 64;
@@ -302,6 +323,65 @@ fn whole(v: &[(u32, u64)], to: &dyn Source) -> Vec<Arc<From>> {
     }
     all.into_values().filter(|(f, cold, n)| cold == n && may_take(&*f.source, to)).map(|e| e.0).collect()
 }
+/// Keeps the file open that this page is read from, if it is cold.
+pub fn keep(f: &Frame) -> Option<Kept> {
+    let s = open(f.0);
+    let p = s.get(&(f.0 / 64))?.iter().find(|p| p.left >> (f.0 % 64) & 1 != 0)?;
+    Some(Kept(p.from.clone()))
+}
+/// `f` is used in the place of `same`, which has the same contents: should the file of `f` be left, `f` is read from that of `same`, as
+/// long as somebody keeps that one (`Kept`). Nothing to note if one of them is in memory.
+pub fn also(f: &Frame, same: &Frame) {
+    let (i, bit) = (same.0, same.0 % 64);
+    let found = open(i).get(&(i / 64)).and_then(|v| v.iter().find(|p| p.left >> bit & 1 != 0)).map(|p| (p.from.clone(), p.at(bit)));
+    let Some((from, at)) = found else { return };
+    let (i, bit) = (f.0, f.0 % 64);
+    let mut s = open(i);
+    let Some(p) = s.get_mut(&(i / 64)).and_then(|v| v.iter_mut().find(|p| p.left >> bit & 1 != 0)) else { return };
+    let is = |a: &Also| std::ptr::eq(a.from.as_ptr(), Arc::as_ptr(&from));
+    // A file may have the same page many times: one place is enough.
+    if Arc::ptr_eq(&p.from.source, &from.source) || p.also.iter().rev().take_while(|a| is(a)).any(|a| a.mask >> bit & 1 != 0) {
+        return;
+    }
+    match p.also.last_mut() {
+        // Files of copies have their pages in the same order: one entry for up to 64.
+        Some(a) if is(a) && a.mask >> bit == 0 && a.first + a.mask.count_ones() as usize == at => a.mask |= 1 << bit,
+        _ => p.also.push(Also { from: Arc::downgrade(&from), mask: 1 << bit, first: at }),
+    }
+}
+/// `from` is `left`: its cold pages that another file has too (`also`), one that isn't left and counts on the same, are read from there
+/// from now on. Returns how many.
+pub fn move_away(from: &Arc<dyn Source>) -> usize {
+    let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+    // Dropped without a lock of a shard, as in `take_over`.
+    let (mut old, mut unused) = (vec![], vec![]);
+    let mut n = 0;
+    for s in PLACES.get().into_iter().flatten() {
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+        for parts in s.values_mut() {
+            let mut new = vec![];
+            for p in parts.iter_mut().filter(|p| !p.also.is_empty() && Arc::ptr_eq(&p.from.source, from)) {
+                for a in &p.also {
+                    let moved = a.mask & p.left;
+                    let Some(to) = a.from.upgrade().filter(|_| moved != 0) else { continue };
+                    if to.source.left() || to.source.of() != from.of() {
+                        unused.push(to);
+                        continue;
+                    }
+                    // Under one lock of the shard: whoever looks finds each page in one place.
+                    p.left &= !moved;
+                    p.from.left.fetch_sub(moved.count_ones() as usize, SeqCst);
+                    to.left.fetch_add(moved.count_ones() as usize, SeqCst);
+                    n += moved.count_ones() as usize;
+                    new.push(Part { all: a.mask, left: moved, from: to, first: a.first, also: p.also.clone() });
+                }
+            }
+            old.extend(parts.extract_if(.., |p| p.left == 0));
+            parts.append(&mut new);
+        }
+    }
+    n
+}
 /// From now on these pages, each with its key there, are read from `to`, as far as they are still cold and what they came from is
 /// `left`; all others stay as they are. Returns how many were taken over.
 ///
@@ -311,15 +391,17 @@ fn whole(v: &[(u32, u64)], to: &dyn Source) -> Vec<Arc<From>> {
 /// The caller holds a reference to each frame since before it read the contents that are at `to`: so it is the same page, and a cold
 /// page has the same contents for as long as it is cold. Whoever is reading one now has its old source, and goes on with that.
 pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
+    take_over_or_note(v, to).0
+}
+/// As `take_over`. Pages that stay in a file that isn't left, and were shared by what two files had at a start (`also`), are noted to be in
+/// `to` too: should that file be left, they are read from here. The second is there if any were noted.
+pub fn take_over_or_note(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> (usize, Option<Kept>) {
     let mut v: Vec<(u32, u64)> = v.iter().filter(|(f, _)| f.seems_cold()).map(|(f, k)| (f.0, *k)).collect();
     v.sort_unstable();
     v.dedup_by_key(|x| x.0);
     let _one = TAKING.lock().unwrap_or_else(|e| e.into_inner());
     // They are dropped without a lock of a shard: the last of a file closes it, and a large one without a name takes the disk a while.
     let give = whole(&v, &**to);
-    if give.is_empty() {
-        return 0;
-    }
     let from = Arc::new(From { source: to.clone(), keys: v.iter().map(|x| x.1).collect(), left: AtomicUsize::new(0) });
     let mut old = vec![];
     let (mut first, mut n) = (0, 0);
@@ -336,10 +418,16 @@ pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
                 p.left &= !all;
             }
             old.extend(parts.extract_if(.., |p| p.left == 0));
+            for p in parts.iter_mut().filter(|p| p.left & all != 0 && !p.also.is_empty()) {
+                if !p.from.source.left() && p.from.source.of() == to.of() {
+                    p.also.retain(|a| a.from.strong_count() > 0);
+                    p.also.push(Also { from: Arc::downgrade(&from), mask: all, first });
+                }
+            }
             if left != 0 {
                 n += left.count_ones() as usize;
                 from.left.fetch_add(left.count_ones() as usize, SeqCst);
-                let part = Part { all, left, from: from.clone(), first };
+                let part = Part { all, left, from: from.clone(), first, also: vec![] };
                 // The control of a test (PK_TAKEINTWO=1): a page leaves its old place under one lock and comes to its new one under
                 // another, and whoever looks in between finds it in neither.
                 if crate::switch("PK_TAKEINTWO").is_ok() {
@@ -352,7 +440,7 @@ pub fn take_over(v: &[(Frame, u64)], to: &Arc<dyn Source>) -> usize {
         }
         first += c.len();
     }
-    n
+    (n, Some(Kept(from)).filter(Kept::is_noted))
 }
 /// From now on these, in ascending order, are cold.
 fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
@@ -363,7 +451,7 @@ fn note(v: &[u32], from: &Arc<dyn Source>, keys: Vec<u64>) {
     let mut first = 0;
     for c in v.chunk_by(|a, b| a / 64 == b / 64) {
         let all = c.iter().fold(0, |m, i| m | 1u64 << (i % 64));
-        open(c[0]).entry(c[0] / 64).or_default().push(Part { all, left: all, from: from.clone(), first });
+        open(c[0]).entry(c[0] / 64).or_default().push(Part { all, left: all, from: from.clone(), first, also: vec![] });
         bits()[c[0] as usize / 64].fetch_or(all, Release);
         first += c.len();
     }
@@ -479,6 +567,72 @@ mod tests {
             assert!(moved > 0, "the control: nothing moved");
         });
         all.iter().enumerate().for_each(|(i, f)| is(f, i, "at the end"));
+    }
+    /// Pages that two or three files have, each in an order of its own, go to another one that is still there when theirs is left, while
+    /// threads read them, and each reads its own contents. The rest stay, and a file without any more goes.
+    #[test]
+    fn pages_move_to_another_file_that_has_them() {
+        let n = 3000u64;
+        let file = |i: u64, of| Arc::new(Moved(i, Default::default(), Some(of)));
+        let files = [file(0, 1), file(1, 1), file(2, 1), file(3, 2)];
+        // What page `i` holds. The second file has them backwards, the third a few at a time in turn, and the last counts on another key.
+        let orders: [Vec<u64>; 4] =
+            [(0..n).collect(), (0..n).rev().collect(), (0..n).map(|i| i ^ 5).filter(|i| *i < n).collect(), (0..n).collect()];
+        let read = |f: usize| {
+            let keys: Vec<u64> = orders[f].iter().map(|k| k ^ f as u64).collect();
+            let v = Frame::cold(&(files[f].clone() as Arc<dyn Source>), &keys);
+            let kept = keep(&v[0]).unwrap();
+            (orders[f].iter().copied().zip(v).collect::<HashMap<u64, Frame>>(), kept)
+        };
+        let (all, kept) = read(0);
+        let mut others: Vec<Kept> = vec![];
+        for (f, has) in [(3, 0..n), (1, 0..n - 1000), (2, 500..n - 500)] {
+            let (same, kept) = read(f);
+            // In the order of the frames, as `share_pages` has it, and a page a second time, which is noted once.
+            let mut v: Vec<_> = same.iter().filter(|e| has.contains(e.0)).collect();
+            v.sort_unstable_by_key(|e| e.1.index());
+            v.iter().chain(&v[..9]).for_each(|(i, f)| also(&all[i], f));
+            assert!(kept.is_noted());
+            others.push(kept);
+        }
+        let is = |i: u64, how: &str| {
+            let mut b = [0; PAGE_SIZE];
+            assert!(all[&i].peek(&mut b) && u64::from_le_bytes(b[..8].try_into().unwrap()) == i, "{how}: page {i}");
+        };
+        let of = |f: usize| {
+            let from = files[f].clone() as Arc<dyn Source>;
+            all.values().filter(|x| x.is_cold().is_some_and(|p| Arc::ptr_eq(&p.0, &from))).count() as u64
+        };
+        let leave = |f: usize| {
+            files[f].1.store(true, SeqCst);
+            move_away(&(files[f].clone() as Arc<dyn Source>)) as u64
+        };
+        drop(kept);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for t in 0..3 {
+                let (done, is) = (&done, &is);
+                s.spawn(move || {
+                    let mut x = t * 1000 + 7;
+                    while !done.load(SeqCst) {
+                        x = (x * 7919 + 13) % n;
+                        is(x, "while it moves");
+                    }
+                });
+            }
+            assert_eq!((leave(0), of(1), of(2), of(3), of(0)), (n - 500, n - 1000, 500, 0, 500), "to those that have them");
+            assert_eq!((leave(1), of(1), of(2)), (n - 1500, 500, n - 1000), "and on from there");
+            assert_eq!((leave(2), of(2)), (0, n - 1000), "nobody else has them");
+            done.store(true, SeqCst);
+        });
+        (0..n).for_each(|i| is(i, "at the end"));
+        // The last rule of `take_over` still holds: it counts every page that came here.
+        let next = file(4, 1);
+        let to: Vec<_> = all.iter().filter(|e| (500..n).contains(e.0)).map(|(i, f)| (f.clone(), i ^ 4)).collect();
+        assert_eq!(take_over(&to, &(next.clone() as Arc<dyn Source>)) as u64, n - 500, "of all left files that have no others");
+        (0..n).for_each(|i| is(i, "after all moved"));
+        drop(others);
+        assert_eq!(Arc::strong_count(&files[2]), 1, "a file without a page is still kept");
     }
     /// The control of the test above: with a page taken from its old place and given its new one under two locks (PK_TAKEINTWO=1),
     /// a reader in between finds it in neither, takes the frame's empty memory for the page, and the test fails.

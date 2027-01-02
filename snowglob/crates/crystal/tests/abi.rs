@@ -663,6 +663,20 @@ fn clone3_attacks() {
 fn clone3_threads_and_namespaces() {
     against_linux("clone3more")
 }
+/// Two forms of `clone` that Linux accepts: a process that shares its parent's table of descriptors (`CLONE_FILES`
+/// without `CLONE_VM | CLONE_UNTRACED`), and a thread with a table of its own (`CLONE_THREAD` without `CLONE_FILES`).
+/// Both sides open, close and dup descriptors and check who sees what; one side is killed while the other still uses
+/// the table (issue #344).
+#[test]
+fn clone_files_shared_and_own_tables() {
+    against_linux("clone_files")
+}
+/// The same, saved and read back at many moments: a table shared between processes and a thread's own table survive
+/// store and restore with the same users and the same descriptors.
+#[test]
+fn clone_files_tables_survive_store() {
+    same_when_stored("clone_files")
+}
 /// A thread made with `CLONE_THREAD|CLONE_VFORK` makes its maker wait until the thread ends or execs, as on Linux.
 /// A process child of vfork that execs lets its maker go at the exec, though its number still names a live thread.
 #[test]

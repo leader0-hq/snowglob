@@ -430,7 +430,10 @@ impl Vm for Real {
     }
     fn leads_out(&self, path: &str) -> bool {
         let (fs, cred) = (self.0.fs(), snowglob_fs::Cred::root());
-        let Ok(work) = fs.resolve(1, b"/work", true, &cred) else { return false };
+        let Ok(work) = fs.resolve(1, b"/work", false, &cred) else { return false };
+        if fs.stat(work).is_ok_and(|s| s.kind == snowglob_fs::Kind::Symlink) {
+            return true;
+        }
         let inside = |ino| ino == work || fs.path_under(ino, work).is_ok_and(|p| p.1);
         // Each directory on the way, since missing ones are made. A file may have several names; what counts is where this one is.
         let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]).filter(|i| *i > "/work".len());
@@ -652,6 +655,13 @@ pub mod fake {
                     }
                 }
                 ["panic"] => panic!("guest asked for it"),
+                // The command ends, and what it left in the background listens in the same slice: Exit, then Listen.
+                ["exit-serve", port] => {
+                    let port = port.parse().unwrap();
+                    self.exit(pid, 0);
+                    self.listen.insert(port, pid);
+                    self.ev.push(Event::Listen { port });
+                }
                 ["serve", port] => {
                     // Continues in the background as its own process, like `server &`.
                     let port = port.parse().unwrap();
@@ -902,6 +912,38 @@ pub mod fake {
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use snowglob_crystal::{Config, Io, Machine, Spawn};
+
+    #[test]
+    fn work_may_not_be_a_link() {
+        use super::Vm;
+        let machine = |fs| {
+            super::Real(Machine::new(fs, Config { hostname: "x".into(), mem_limit_frames: 1000, max_procs: 9, seed: [1; 32], wall_ns: 0 }))
+        };
+        let (mut fs, cred) = (snowglob_fs::Fs::new(), snowglob_fs::Cred::root());
+        fs.mkdir(1, b"work", 0o755, &cred).unwrap();
+        super::put(&mut fs, "/work/f", b"x").unwrap();
+        let m = machine(fs);
+        assert!(!m.leads_out("/work"));
+        assert!(!m.leads_out("/work/f"));
+
+        let (mut fs, cred) = (snowglob_fs::Fs::new(), snowglob_fs::Cred::root());
+        fs.mkdir(1, b"outside", 0o755, &cred).unwrap();
+        fs.mkdir(1, b"work", 0o755, &cred).unwrap();
+        let work = fs.resolve(1, b"/work", false, &cred).unwrap();
+        fs.symlink(work, b"link", b"/outside", &cred).unwrap();
+        super::put(&mut fs, "/outside/f", b"x").unwrap();
+        let m = machine(fs);
+        assert!(m.leads_out("/work/link/f"), "the control: a link below /work");
+
+        let (mut fs, cred) = (snowglob_fs::Fs::new(), snowglob_fs::Cred::root());
+        fs.mkdir(1, b"outside", 0o755, &cred).unwrap();
+        fs.symlink(1, b"work", b"/outside", &cred).unwrap();
+        super::put(&mut fs, "/outside/f", b"x").unwrap();
+        let m = machine(fs);
+        assert!(m.leads_out("/work"));
+        assert!(m.leads_out("/work/f"));
+    }
+
     /// A machine gets the time before every slice. If that counted as copying it, everything it may write would be protected again each time: with
     /// 20 jobs of a CI runner more than half of the processor time went there, 59,000 mprotect a second.
     #[test]

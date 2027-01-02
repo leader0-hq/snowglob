@@ -90,10 +90,13 @@ impl Api {
                 return Some(Ok((200, obj! {"token" => secret, "expires_at_unix" => k.expires_unix, "api_base" => ""})));
             }
             Console::Comparison => {
-                let j = self.on_clerk(|h| {
+                let j = match self.on_clerk(|h| {
                     let f = h.cfg.data.as_ref()?.join("comparison.json");
                     J::parse(&std::fs::read(f).ok()?).ok()
-                });
+                }) {
+                    Ok(j) => j,
+                    Err(e) => return Some(Err(e)),
+                };
                 // Anybody may ask, without a key: the name of the host is not for them, also not from a comparison that an older
                 // version of `snowglob bench --save` wrote with it.
                 let none = obj! {"measured_at" => J::Null, "host" => J::Null, "method" => J::Null, "rows" => Vec::<J>::new()};
@@ -112,6 +115,14 @@ impl Api {
         if key.expires_unix.is_some() {
             return Some(fail(403, "demo tokens cannot use the console"));
         }
+        if matches!(
+            k,
+            Console::Usage | Console::Stats | Console::Sessions | Console::DeleteSession(_) | Console::Playground | Console::Burst
+        ) {
+            if let Err(e) = manager(&key) {
+                return Some(Err(e));
+            }
+        }
         let mine = |k: &&Arc<Key>| k.tenant == key.tenant && k.expires_unix.is_none();
         Some(match k {
             Console::Keys => manager(&key).map(|_| {
@@ -128,7 +139,7 @@ impl Api {
             Console::MakeKey => door::console::key_ask(&req.body).and_then(|(label, manage)| {
                 operator(&key)?;
                 manager(&key)?;
-                let made = self.on_clerk(move |h| h.auth.make_with(&label, false, manage));
+                let made = self.on_clerk(move |h| h.auth.make_with(&label, false, manage))?;
                 let (secret, k) = made.map_err(|e| {
                     if e.kind() == std::io::ErrorKind::AlreadyExists {
                         (409, e.to_string())
@@ -143,7 +154,7 @@ impl Api {
                 let k = all.iter().filter(mine).find(|k| k.id == id && !k.admin).cloned().ok_or((404, "no such key".to_string()))?;
                 // At once, whether it can be stored or not.
                 k.end();
-                let saved = self.on_clerk(move |h| h.auth.revoke(&k.id));
+                let saved = self.on_clerk(move |h| h.auth.revoke(&k.id))?;
                 saved.map(|_| (200, obj! {})).map_err(|e| (507, format!("revoked until restart; cannot save: {e}")))
             }),
             Console::Usage => {

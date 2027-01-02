@@ -30,7 +30,6 @@ const CLONE_CHILD_SETTID: u64 = 0x1000000;
 const CLONE_FS: u64 = 0x200;
 const CLONE_FILES: u64 = 0x400;
 const CLONE_SYSVSEM: u64 = 0x40000;
-const CLONE_UNTRACED: u64 = 0x80_0000;
 const CLONE_DETACHED: u64 = 0x40_0000;
 const CLONE_CLEAR_SIGHAND: u64 = 1 << 32;
 /// Where the addresses of a program end (TASK_SIZE_MAX).
@@ -382,8 +381,6 @@ impl K<'_> {
         // Namespaces belong to processes here, so a thread cannot have its own. No time namespaces.
         if (thread && (new != 0 || own.pid != own.pid_kids))
             || flags & 0x80 != 0
-            // Threads are made with shared descriptors, processes with their own. LeakSanitizer's tracer may be a process that shares them.
-            || thread != (flags & CLONE_FILES != 0) && flags & (CLONE_THREAD | CLONE_VM | CLONE_UNTRACED) != CLONE_VM | CLONE_UNTRACED
             || (flags & CLONE_FS != 0 && new & (CLONE_NEWNS | CLONE_NEWUSER) != 0)
             || (flags & CLONE_SYSVSEM != 0 && new & CLONE_NEWIPC != 0)
             // As on Linux, process 1 of a nested pid namespace cannot make its brother. Linux refuses this to the machine's own

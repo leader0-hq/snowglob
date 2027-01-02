@@ -1,4 +1,4 @@
-# Stand-alone: exhaustive model of the reference counts in crates/flake/src/slab.rs.
+# Stand-alone Loom models of snowglob's shared-memory protocols and their planted controls.
 [package]
 name = "snowglob-ordering"
 version = "0.1.0"

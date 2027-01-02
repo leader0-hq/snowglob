@@ -111,13 +111,14 @@ fn node_incref(n: u32) {
 /// Give up one reference to node `n`. True if it was the last: the caller has it alone and frees it.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(r => with Tracked(st): Tracked<&mut Store>
     ensures old(st).rc.contains_key(n) ==> r == (old(st).rc[n] == 1),
-        old(st).rc.contains_key(n) && !r ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) })))]
+        old(st).rc.contains_key(n) && !r ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) }),
+        old(st).rc.contains_key(n) && r ==> last_decref(*old(st), *final(st), n)))]
 #[inline]
 fn node_decref(n: u32) -> bool {
     nodes().decref(n)
 }
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body), verus_spec(with Tracked(st): Tracked<&mut Store>
-    ensures *final(st) == (Store { rc: old(st).rc.remove(n), kids: old(st).kids.remove(n), level: old(st).level.remove(n), ..*old(st) })))]
+    ensures *final(st) == old(st).removed(n)))]
 #[inline]
 fn node_free(n: u32) {
     nodes().free(&LOCAL, n)
@@ -162,20 +163,38 @@ fn span(level: u32) -> u64 {
 /// Drop one reference to a node whose children sit at `level` (0: they are frames).
 #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st): Tracked<&mut Store>
     ensures n == 0 ==> *final(st) == *old(st),
-        n != 0 && old(st).rc.contains_key(n) && old(st).rc[n] > 1 ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) })
+        n != 0 && old(st).rc.contains_key(n) && old(st).rc[n] > 1 ==> *final(st) == (Store { rc: old(st).rc.insert(n, (old(st).rc[n] - 1) as nat), ..*old(st) }),
+        n != 0 && old(st).wf() && old(st).empty(n) && old(st).rc[n] == 1 && old(st).level[n] == level ==>
+            *final(st) == old(st).removed(n)
     decreases level))]
 pub(crate) fn release(n: u32, level: u32) {
     if n == 0 {
         return;
     }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! { let ghost before = *st; }
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
     let last = node_decref(n);
     if last {
         let mut i = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant i <= FAN decreases FAN - i))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            i <= FAN,
+            before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level ==> last_decref(before, *st, n)
+            decreases FAN - i))]
         while i < FAN {
             #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(&*st)))]
             let c = child(n, i);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_fan();
+                if before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level {
+                    assert(st.kids.contains_key(n));
+                    assert(c == before.kids[n][i as int]);
+                    assert(!is_ref(level as nat, c));
+                    assert(level > 0 ==> c == 0);
+                    assert(level == 0 ==> c <= HOLE);
+                }
+            }
             if level > 0 {
                 #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
                 release(c, level - 1);
@@ -185,8 +204,17 @@ pub(crate) fn release(n: u32, level: u32) {
             }
             i += 1;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost middle = *st; }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(st)))]
         node_free(n);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if before.wf() && before.empty(n) && before.rc[n] == 1 && before.level[n] == level {
+                assert(*st == middle.removed(n));
+                lemma_remove_last(before, middle, *st, n);
+            }
+        }
     }
 }
 

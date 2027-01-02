@@ -707,3 +707,108 @@ fn log_files(s: &Server) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 }
 
 // ---- attacks on stops and on clients that leave ----
+
+// ---- copies of one machine across a restart ----
+
+/// The server's live frames, as the console counts them: frames in use that have memory.
+fn live_frames_kib(s: &Server) -> u64 {
+    let mut c = s.client();
+    let (st, b) = c.call("GET", "/api/console/stats", b"").unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    J::parse(&b).unwrap().get("live_frames_kib").u64().unwrap()
+}
+
+/// One MiB whose 256 pages all have different contents, so that pages are shared only where they are the same page.
+/// ASCII only: the test reads the file back through a JSON answer.
+fn mi_b(f: usize) -> Vec<u8> {
+    (0..256)
+        .flat_map(|j| {
+            let mut p = vec![b'a' + ((f + j) % 26) as u8; 4096];
+            p[..8].copy_from_slice(format!("{:08}", f * 256 + j).as_bytes());
+            p
+        })
+        .collect()
+}
+
+/// One machine with `mib` MiB of files, `n` copies of it, each with its own stored state, and a restart in between.
+/// Returns the server's live frames before and after, and how long the start took.
+fn copies_across_a_restart(name: &str, n: usize, mib: usize) -> (u64, u64, Duration) {
+    let mut s = Server::new(name, "kept-delta");
+    let mut c = s.client();
+    assert_eq!(exec(&mut c, "p", "echo made").unwrap().0, 0);
+    let (st, b) = c.call("PUT", "/v1/sessions/p/files?path=small", b"hello").unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    for f in 0..mib {
+        let (st, b) = c.call("PUT", &format!("/v1/sessions/p/files?path=f{f}"), &mi_b(f)).unwrap();
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    }
+    // A fork call makes at most 256 copies.
+    let mut made = 0;
+    for (i, count) in [(0, n.min(256)), (1, n.saturating_sub(256))] {
+        if count == 0 {
+            continue;
+        }
+        let name = if i == 0 { "c" } else { "d" };
+        let (st, j) = fork(&mut c, "p", &format!("{{\"session_id\":\"{name}\",\"count\":{count}}}"));
+        assert_eq!(st, 200, "{j}");
+        made += count;
+    }
+    assert_eq!(made, n);
+    // Each copy runs a command, so that its own state is stored, as a copy that worked would have.
+    for i in 1..=n {
+        let copy = if i <= 256 { format!("c-{i}") } else { format!("d-{}", i - 256) };
+        assert_eq!(exec(&mut c, &copy, "echo x").unwrap().0, 0, "copy {i}");
+    }
+    let before = live_frames_kib(&s);
+    s.crash();
+    let t0 = Instant::now();
+    s.restart();
+    let started = t0.elapsed();
+    // Every copy is there with its own data, and one that writes changes no other.
+    let mut c = s.client();
+    for i in 1..=n {
+        let copy = if i <= 256 { format!("c-{i}") } else { format!("d-{}", i - 256) };
+        assert_eq!(exec(&mut c, &copy, "cat /work/small").unwrap().1, "hello", "copy {i} after the restart");
+    }
+    for (i, f) in [(1, 0), (n / 2 + 1, mib - 1), (n, 0)] {
+        let copy = if i <= 256 { format!("c-{i}") } else { format!("d-{}", i - 256) };
+        let got = exec(&mut c, &copy, &format!("cat /work/f{f}")).unwrap().1;
+        assert_eq!(got.as_bytes(), &mi_b(f)[..], "copy {i}: its big file after the restart");
+    }
+    assert_eq!(exec(&mut c, "c-1", "append /work/small y").unwrap().0, 0);
+    for other in ["p", "c-2"].into_iter().filter(|o| *o != "c-2" || n >= 2) {
+        assert_eq!(exec(&mut c, other, "cat /work/small").unwrap().1, "hello", "a copy that writes changes {other}");
+    }
+    let after = live_frames_kib(&s);
+    println!("COPIES {n} copies of {mib} MiB: {before} KiB before, {after} KiB after, start in {started:?}");
+    (before, after, started)
+}
+
+/// Copies of one machine share its pages while the server runs, and a restart must keep that sharing. Before the repair
+/// every copy read its own pages back at a start, and the server's frames after it were as many times its frames before as
+/// there were copies (issue #176: with about 350 copies the server could not start within its memory). The scripted guest
+/// keeps the pages of its files, so its frames are what the console counts; a real machine shares them the same way.
+#[test]
+fn copies_share_their_pages_after_a_restart() {
+    let (before, after, _) = copies_across_a_restart("copies-shared", 50, 4);
+    assert!(after < before * 2 + (16 << 10), "50 copies: {after} KiB after a restart against {before} KiB before");
+}
+
+/// The same with 350 copies, which could not start within their memory before the repair: each still answers, and the
+/// frames after the start are those of one machine, not of 350.
+#[test]
+fn copies_share_their_pages_after_a_restart_350() {
+    let (before, after, _) = copies_across_a_restart("copies-shared-350", 350, 1);
+    assert!(after < before * 2 + (16 << 10), "350 copies: {after} KiB after a restart against {before} KiB before");
+}
+
+/// The measurements behind `copies_share_their_pages_after_a_restart`: the server's frames before and after a
+/// restart, and how long the start took, at N = 1, 50 and 350 copies. Run by hand:
+/// `cargo test --release -p snowglob-base-server --test server_store -- --ignored copies_across_a_restart_measures --nocapture`.
+#[test]
+#[ignore = "measures start time and memory at N = 1, 50 and 350; run by hand with --ignored --nocapture"]
+fn copies_across_a_restart_measures() {
+    for (n, mib) in [(1, 4), (50, 4), (350, 1)] {
+        copies_across_a_restart(&format!("copies-measure-{n}"), n, mib);
+    }
+}

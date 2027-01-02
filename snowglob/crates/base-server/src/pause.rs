@@ -65,6 +65,7 @@ pub struct Pause {
     disk: AtomicU64,
     /// Two who come at once must not both see the same room.
     pub gate: Mutex<()>,
+    pub(crate) coming: Mutex<()>,
     /// Of each template: the last sessions, and the most memory each had.
     peaks: Mutex<HashMap<String, VecDeque<(u64, u64)>>>,
     /// Machines that are not in the list of the hub.
@@ -608,5 +609,44 @@ mod tests {
         assert_eq!(next(&all, |_| true), Some(1));
         assert_eq!(next(&all, |i| i != 1), Some(0));
         assert_eq!(next(&[held(1, 100), held(2, 100)], |_| true), Some(0), "the same moment: the oldest");
+    }
+    /// `seen` returns clones of the published cells to `tend`, which keeps them while it iterates. Hold that snapshot across the old
+    /// clear/`get_mut` window: the published cell cannot be taken apart, while a cell built without publication still can. The hostile
+    /// switch only widens this test's holder window; it is not a product delay.
+    #[test]
+    #[cfg(feature = "native")]
+    fn a_pause_snapshot_keeps_published_cells_alive() {
+        use crate::vm::{fake::Fake, Slot};
+        let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+        let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+        let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::that_keeps_pages())).unwrap();
+        unsafe { hub.add_template(crate::tmpl::Template::from_vm("default", Box::new(Fake::that_keeps_pages()), vec![], "/")) }.unwrap();
+        let t = hub.template("default").map_err(|e| e.1).unwrap();
+        let mut published = hub
+            .create(Some("published"), &t, &[], crate::session::Limits::default(), None, false, "pause-holder")
+            .map_err(|e| e.1)
+            .unwrap()
+            .0;
+        let (core, files) = Hub::clone_template(&t, &[], crate::util::unix_ns(), Some(crate::util::random()), None);
+        files.unwrap();
+        let mut detached = Machine::new(
+            u64::from_le_bytes(crate::util::random()) >> 1,
+            "detached".into(),
+            t.clone(),
+            false,
+            core,
+            crate::session::Limits::default(),
+        );
+        let (holders, _) = seen(&hub);
+        assert!(holders.iter().any(|c| Arc::ptr_eq(c, &published)), "the snapshot holds the published cell");
+        assert!(!holders.iter().any(|c| Arc::ptr_eq(c, &detached)), "the detached cell was never published");
+        if let Ok(ms) = snowglob_flake::switch("SNOWGLOB_PAUSE_SEEN_HOLD") {
+            std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(50)));
+        }
+        hub.cells.write().unwrap().clear();
+        assert!(Arc::strong_count(&published) >= 2, "the snapshot still holds the published cell");
+        assert_eq!(Arc::strong_count(&detached), 1, "no snapshot holds the detached cell");
+        assert!(Arc::get_mut(&mut published).is_none(), "the old published-cell path has another owner");
+        Arc::get_mut(&mut detached).unwrap().share = Arc::new(hub.share_of("detached", Some(&t), 0));
     }
 }

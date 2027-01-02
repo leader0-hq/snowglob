@@ -147,7 +147,7 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
         if !token(k) || v.bytes().any(|c| (c < 0x20 && c != b'\t') || c == 0x7f) || req.headers.len() >= MAX_HEADERS {
             return Err(Bad(400, "malformed header"));
         }
-        let (k, v) = (k.to_ascii_lowercase(), v.trim());
+        let (k, v) = (k.to_ascii_lowercase(), v.trim_matches(|c| c == ' ' || c == '\t'));
         match k.as_str() {
             "content-length" => {
                 let ok = !v.is_empty() && v.len() < 16 && v.bytes().all(|c| c.is_ascii_digit());
@@ -157,14 +157,14 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
                 len = v.parse().ok();
             }
             "transfer-encoding" => {
-                if chunked || !v.eq_ignore_ascii_case("chunked") {
+                if version == "HTTP/1.0" || chunked || !v.eq_ignore_ascii_case("chunked") {
                     return Err(Bad(501, "unsupported Transfer-Encoding"));
                 }
                 chunked = true;
             }
             "connection" => {
                 for t in v.split(',') {
-                    match t.trim().to_ascii_lowercase().as_str() {
+                    match t.trim_matches(|c| c == ' ' || c == '\t').to_ascii_lowercase().as_str() {
                         "close" => keep = false,
                         "keep-alive" => keep = true,
                         _ => {}
@@ -179,6 +179,9 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
             _ => {}
         }
         req.headers.push((k, v.into()));
+    }
+    if version == "HTTP/1.1" && req.header("host").is_none() {
+        return Err(Bad(400, "no Host header"));
     }
     if chunked && len.is_some() {
         return Err(Bad(400, "both Content-Length and Transfer-Encoding"));
@@ -338,7 +341,11 @@ impl Chunks {
                         return if rest.len() > 256 { Err(BAD) } else { Ok((at, false)) };
                     };
                     let line = std::str::from_utf8(&rest[..e]).map_err(|_| BAD)?;
-                    let size = line.split(';').next().unwrap_or("").trim();
+                    if line.bytes().any(|c| c.is_ascii_control() && c != b'\t') {
+                        return Err(BAD);
+                    }
+                    // Space and tab may stand before the `;` of an extension (RFC 9112, 7.1.1), nowhere else beside the size.
+                    let size = line.split_once(';').map_or(line, |(size, _)| size.trim_end_matches([' ', '\t']));
                     if size.is_empty() || size.len() > 8 || !size.bytes().all(|c| c.is_ascii_hexdigit()) {
                         return Err(BAD);
                     }
@@ -473,6 +480,7 @@ impl<S: Read + Write> Conn<S> {
     }
     /// The next request, or `None` at a clean end of the connection.
     fn next(&mut self, gate: Gate) -> Result<Option<Request>, Bad> {
+        self.bare = false;
         self.held.release();
         if self.buf.is_empty() {
             // A busy client's next request comes at once. For any other, the thread has better things to do.
@@ -1027,7 +1035,7 @@ mod tests {
                 .map(|_| {
                     let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
                     p.enter(Foreign::accept(&l).unwrap());
-                    c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+                    c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
                     c
                 })
                 .collect();
@@ -1201,9 +1209,9 @@ mod tests {
     }
     #[test]
     fn large_bodies_need_a_key() {
-        let len = |k: &str, n: usize| format!("PUT /a HTTP/1.1\r\n{k}Content-Length: {n}\r\n\r\n{}", "x".repeat(n)).into_bytes();
+        let len = |k: &str, n: usize| format!("PUT /a HTTP/1.1\r\nHost: x\r\n{k}Content-Length: {n}\r\n\r\n{}", "x".repeat(n)).into_bytes();
         let chunked = |k: &str, n: usize, of: usize| {
-            let mut t = format!("PUT /a HTTP/1.1\r\n{k}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
+            let mut t = format!("PUT /a HTTP/1.1\r\nHost: x\r\n{k}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
             (0..n / of).for_each(|_| t.extend(format!("{of:x}\r\n{}\r\n", "x".repeat(of)).bytes()));
             t.extend(b"0\r\n\r\n");
             t
@@ -1216,7 +1224,9 @@ mod tests {
             assert!(o.starts_with("HTTP/1.1 401 ") && o.contains("Connection: close") && o.matches("HTTP/1.1").count() == 1, "{o}");
         }
         // The refusal comes before the client has sent anything of the body.
-        assert!(talk(b"PUT /a HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n", 99).starts_with("HTTP/1.1 401 "));
+        assert!(
+            talk(b"PUT /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 99999\r\n\r\n", 99).starts_with("HTTP/1.1 401 ")
+        );
         // Many small pieces take time in proportion to their number.
         let t0 = Instant::now();
         for t in [len("Authorization: yes\r\n", 4 << 20), chunked("Authorization: yes\r\n", 4 << 20, 16)] {
@@ -1245,7 +1255,7 @@ mod tests {
         }
         for body in ["x".repeat(1000), "x".repeat(FREE_BODY)] {
             ASKED.store(0, Relaxed);
-            let t = format!("PUT /a HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let t = format!("PUT /a HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             let mut c = conn(Fake { input: t.into_bytes(), at: 0, step: 1, out: vec![], room: usize::MAX }, Default::default());
             converse(&mut c, &stranger, &|r, c: &mut Conn<Fake>| c.reply(200, "t", &[], format!("[{}]", r.body.len()).as_bytes()));
             let out = String::from_utf8_lossy(&c.s.out).into_owned();
@@ -1256,7 +1266,7 @@ mod tests {
     }
     #[test]
     fn framing_does_not_depend_on_segmentation() {
-        let t = b"GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /c HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPUT /d HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\nGET /e HTTP/1.0\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
+        let t = b"GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\nPOST /c HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcPUT /d HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\nGET /e HTTP/1.0\r\n\r\nGET /never HTTP/1.1\r\nHost: x\r\n\r\n";
         let whole = talk(t, usize::MAX);
         for want in ["GET /a b [0]", "POST /c [3]", "PUT /d [5]", "GET /e [0]"] {
             assert!(whole.contains(want), "{whole}");
@@ -1279,16 +1289,16 @@ mod tests {
     }
     #[test]
     fn closing_after_a_stream_is_not_a_lost_client() {
-        let (o, seen) = stream("GET / HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n", usize::MAX);
+        let (o, seen) = stream("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\nHost: x\r\n\r\n", usize::MAX);
         assert_eq!(seen, [true; 3]);
         assert!(o.contains("Connection: close") && o.ends_with("\r\n\r\n3\r\none\r\n3\r\ntwo\r\n0\r\n\r\n"), "{o}");
         // On a kept connection the next request is served.
-        assert_eq!(stream("GET / HTTP/1.1\r\n\r\nGET / HTTP/1.1\r\n\r\n", usize::MAX).1.len(), 6);
+        assert_eq!(stream("GET / HTTP/1.1\r\nHost: x\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n", usize::MAX).1.len(), 6);
     }
     #[test]
     fn a_lost_client_is_noticed() {
         for v in ["1.1", "1.0"] {
-            let t = format!("GET / HTTP/{v}\r\n\r\n");
+            let t = format!("GET / HTTP/{v}\r\nHost: x\r\n\r\n");
             let whole = stream(&t, usize::MAX).0;
             let head = whole.find("\r\n\r\n").unwrap() + 4;
             assert_eq!(stream(&t, head).1, [true, false, false]);
@@ -1306,31 +1316,31 @@ mod tests {
     }
     #[test]
     fn head_has_no_body() {
-        let o = talk(b"HEAD /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\n", 99);
+        let o = talk(b"HEAD /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n", 99);
         assert!(!o.contains("HEAD /a [0]") && o.contains("Content-Length: 11\r\n\r\nHTTP/1.1 200") && o.ends_with("GET /b [0]"), "{o}");
     }
     #[test]
     fn rejects_malformed_and_smuggling() {
         for (t, code) in [
-            ("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na", 400),
-            ("GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400),
-            ("GET / HTTP/1.1\r\nContent-Length: +1\r\n\r\na", 400),
-            ("GET / HTTP/1.1\r\nContent-Length : 1\r\n\r\na", 400),
-            ("GET / HTTP/1.1\r\nA: b\r\n c: d\r\n\r\n", 400),
-            ("GET  / HTTP/1.1\r\n\r\n", 400),
-            ("GET /%zz HTTP/1.1\r\n\r\n", 400),
-            ("GET http://x/ HTTP/1.1\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nContent-Length : 1\r\n\r\na", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nA: b\r\n c: d\r\n\r\n", 400),
+            ("GET  / HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+            ("GET /%zz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+            ("GET http://x/ HTTP/1.1\r\nHost: x\r\n\r\n", 400),
             ("GET / HTTP/2.0\r\n\r\n", 505),
-            ("GET / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", 501),
-            ("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n\r\n", 400),
-            ("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n", 413),
-            ("GET / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n", 413),
-            ("GET / HTTP/1.1\r\nA: \x01\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", 501),
+            ("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n-1\r\n\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n", 413),
+            ("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n", 413),
+            ("GET / HTTP/1.1\r\nHost: x\r\nA: \x01\r\n\r\n", 400),
         ] {
             let o = talk(t.as_bytes(), usize::MAX);
             assert!(o.starts_with(&format!("HTTP/1.1 {code} ")), "{t:?} -> {o}");
         }
-        let long = format!("GET / HTTP/1.1\r\nA: {}\r\n\r\n", "x".repeat(20_000));
+        let long = format!("GET / HTTP/1.1\r\nHost: x\r\nA: {}\r\n\r\n", "x".repeat(20_000));
         assert!(talk(long.as_bytes(), 1000).contains(" 431 "));
     }
     /// Mutated and random input must neither panic nor hang.
@@ -1356,6 +1366,79 @@ mod tests {
             }
             talk(&t, 1 + rnd() % 40);
         }
+    }
+
+    #[test]
+    fn header_space_is_only_space_and_tab() {
+        for value in ["\u{a0}1", "1\u{a0}", "\u{2003}1"] {
+            let t = format!("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: {value}\r\n\r\na");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 400 "), "{value:?} -> {o}");
+        }
+        let o = talk(b"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: \t1 \t\r\n\r\na", usize::MAX);
+        assert!(o.starts_with("HTTP/1.1 200 "), "{o}");
+    }
+
+    #[test]
+    fn chunk_sizes_have_no_surrounding_space() {
+        for size in [" 1", "1 ", "\t1", "1\t"] {
+            let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\na\r\n0\r\n\r\n");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 400 "), "{size:?} -> {o}");
+        }
+    }
+
+    /// RFC 9112, 7.1.1: space and tab may stand before the `;` of an extension, and only there.
+    #[test]
+    fn space_before_a_chunk_extension_is_accepted() {
+        for line in ["1 ;x=y", "1\t;x", "1 \t ; x = y", "1;x=\"a\tb\""] {
+            let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0 ;z\r\n\r\n");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 200 ") && o.ends_with("POST / [1]"), "{line:?} -> {o}");
+        }
+        for line in [" 1;x", "\t1;x", " ;x", ";x", "1\u{a0};x", "1 1;x"] {
+            let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0\r\n\r\n");
+            let o = talk(t.as_bytes(), usize::MAX);
+            assert!(o.starts_with("HTTP/1.1 400 "), "{line:?} -> {o}");
+        }
+    }
+
+    /// The line with a chunk's size is text: of the control bytes only tab may stand in it.
+    #[test]
+    fn a_chunk_size_line_holds_no_control_bytes() {
+        for c in (0..0x20).chain([0x7f]).map(|c: u8| c as char) {
+            for line in [format!("1;x{c}y"), format!("1;x{c}")] {
+                let t = format!("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n{line}\r\na\r\n0\r\n\r\n");
+                let o = talk(t.as_bytes(), usize::MAX);
+                let want = if c == '\t' { "HTTP/1.1 200 " } else { "HTTP/1.1 400 " };
+                assert!(o.starts_with(want), "{line:?} -> {o}");
+            }
+        }
+    }
+
+    #[test]
+    fn http_10_has_no_transfer_encoding() {
+        let o = talk(b"POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", usize::MAX);
+        assert!(o.starts_with("HTTP/1.1 501 "), "{o}");
+    }
+
+    #[test]
+    fn http_11_requires_a_host() {
+        let o = talk(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n", usize::MAX);
+        assert!(o.starts_with("HTTP/1.1 400 "), "{o}");
+        let o = talk(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", usize::MAX);
+        assert!(o.starts_with("HTTP/1.1 200 "), "{o}");
+        let o = talk(b"GET / HTTP/1.0\r\nConnection: close\r\n\r\n", usize::MAX);
+        assert!(o.starts_with("HTTP/1.1 200 "), "{o}");
+    }
+
+    #[test]
+    fn an_error_after_head_has_its_body() {
+        let o = talk(b"HEAD /a HTTP/1.1\r\nHost: x\r\n\r\nBROKEN\r\n\r\n", usize::MAX);
+        let at = o.find("HTTP/1.1 400 ").unwrap_or_else(|| panic!("{o}"));
+        let error = &o[at..];
+        let body = error.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("");
+        assert!(body.contains("\"error\""), "{o}");
     }
 
     #[test]

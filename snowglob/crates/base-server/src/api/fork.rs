@@ -34,7 +34,7 @@ impl Api {
             self.hub.renew_secrets(parent, &mut snap)?;
         }
         let (p, owner) = (parent.clone(), key.owner().to_string());
-        let (cells, lsn) = self.on_clerk(move |h| h.fork(&p, *snap, names, exact, limits, access, &owner))?;
+        let (cells, lsn) = self.on_clerk(move |h| h.fork(&p, *snap, names, exact, limits, access, &owner))??;
         // One position for all of them, but each may have failed.
         let all = self.commit(parent, lsn).and_then(|_| cells.iter().try_for_each(|f| self.commit(&f.cell, f.cell.last_lsn.load(Relaxed))));
         if let Err(e) = all {

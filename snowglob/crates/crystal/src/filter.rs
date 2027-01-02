@@ -35,6 +35,14 @@ fn parts(i: u64) -> (u16, usize, usize, u32) {
     (i as u16, (i >> 16 & 0xff) as usize, (i >> 24 & 0xff) as usize, (i >> 32) as u32)
 }
 
+fn jump_valid(code: u16, jt: usize, jf: usize, k: u32, left: usize) -> bool {
+    match code {
+        0x05 => (k as usize) < left,
+        0x15 | 0x1d | 0x25 | 0x2d | 0x35 | 0x3d | 0x45 | 0x4d => jt < left && jf < left,
+        _ => true,
+    }
+}
+
 /// What Linux accepts: known instructions, jumps forward and inside, no use of a word never written, a return at the end.
 pub(crate) fn valid(p: &[u64]) -> bool {
     let n = p.len();
@@ -53,11 +61,11 @@ pub(crate) fn valid(p: &[u64]) -> bool {
             0x64 | 0x74 if k >= 32 => return false,
             0x02 | 0x03 if k < 16 => have |= 1 << k,
             0x60 | 0x61 if k < 16 && have >> k & 1 != 0 => {}
-            0x05 if (k as usize) < left => {
+            0x05 if jump_valid(code, jt, jf, k, left) => {
                 masks[at + 1 + k as usize] &= have;
                 have = u16::MAX;
             }
-            0x15 | 0x1d | 0x25 | 0x2d | 0x35 | 0x3d | 0x45 | 0x4d if jt < left && jf < left => {
+            0x15 | 0x1d | 0x25 | 0x2d | 0x35 | 0x3d | 0x45 | 0x4d if jump_valid(code, jt, jf, k, left) => {
                 masks[at + 1 + jt] &= have;
                 masks[at + 1 + jf] &= have;
                 have = u16::MAX;
@@ -71,50 +79,399 @@ pub(crate) fn valid(p: &[u64]) -> bool {
     true
 }
 
+struct State {
+    a: u32,
+    x: u32,
+    m: [u32; 16],
+    at: usize,
+}
+
+#[inline(always)]
+fn jump(at: &mut usize, yes: bool, jt: usize, jf: usize) {
+    *at += if yes { jt } else { jf };
+}
+
+#[inline(always)]
+fn step(i: u64, data: &[u32; 16], s: &mut State) -> Option<u32> {
+    let (code, jt, jf, k) = parts(i);
+    s.at += 1;
+    let v = if code & 8 != 0 { s.x } else { k };
+    match code {
+        0x20 => s.a = data[(k as usize / 4) & 15],
+        0x15 | 0x1d => jump(&mut s.at, s.a == v, jt, jf),
+        0x25 | 0x2d => jump(&mut s.at, s.a > v, jt, jf),
+        0x35 | 0x3d => jump(&mut s.at, s.a >= v, jt, jf),
+        0x45 | 0x4d => jump(&mut s.at, s.a & v != 0, jt, jf),
+        0x05 => s.at += k as usize,
+        0x06 => return Some(k),
+        0x16 => return Some(s.a),
+        0x54 | 0x5c => s.a &= v,
+        0x44 | 0x4c => s.a |= v,
+        0xa4 | 0xac => s.a ^= v,
+        0x04 | 0x0c => s.a = s.a.wrapping_add(v),
+        0x14 | 0x1c => s.a = s.a.wrapping_sub(v),
+        0x24 | 0x2c => s.a = s.a.wrapping_mul(v),
+        0x34 | 0x3c => {
+            if v == 0 {
+                return Some(0);
+            }
+            s.a /= v;
+        }
+        0x94 | 0x9c => {
+            if v == 0 {
+                return Some(0);
+            }
+            s.a %= v;
+        }
+        0x64 | 0x6c => s.a = s.a.wrapping_shl(v),
+        0x74 | 0x7c => s.a = s.a.wrapping_shr(v),
+        0x84 => s.a = s.a.wrapping_neg(),
+        0x00 => s.a = k,
+        0x01 => s.x = k,
+        0x80 => s.a = 64,
+        0x81 => s.x = 64,
+        0x60 => s.a = s.m[k as usize & 15],
+        0x61 => s.x = s.m[k as usize & 15],
+        0x02 => s.m[k as usize & 15] = s.a,
+        0x03 => s.m[k as usize & 15] = s.x,
+        0x07 => s.x = s.a,
+        0x87 => s.a = s.x,
+        _ => return Some(KILL_PROCESS),
+    }
+    None
+}
+
 /// The answer to one call. `data` is `struct seccomp_data`. Whatever `valid` lets through ends here, without a panic.
 fn run(p: &[u64], data: &[u32; 16]) -> u32 {
-    let (mut a, mut x, mut m, mut at) = (0u32, 0u32, [0u32; 16], 0usize);
-    while let Some(i) = p.get(at) {
-        let (code, jt, jf, k) = parts(*i);
-        at += 1;
-        let v = if code & 8 != 0 { x } else { k };
-        let mut jump = |yes: bool| at += if yes { jt } else { jf };
-        match code {
-            0x20 => a = data[(k as usize / 4) & 15],
-            0x15 | 0x1d => jump(a == v),
-            0x25 | 0x2d => jump(a > v),
-            0x35 | 0x3d => jump(a >= v),
-            0x45 | 0x4d => jump(a & v != 0),
-            0x05 => at += k as usize,
-            0x06 => return k,
-            0x16 => return a,
-            0x54 | 0x5c => a &= v,
-            0x44 | 0x4c => a |= v,
-            0xa4 | 0xac => a ^= v,
-            0x04 | 0x0c => a = a.wrapping_add(v),
-            0x14 | 0x1c => a = a.wrapping_sub(v),
-            0x24 | 0x2c => a = a.wrapping_mul(v),
-            0x34 | 0x3c => {
-                let Some(q) = a.checked_div(v) else { return 0 };
-                a = q
-            }
-            0x64 | 0x6c => a = a.wrapping_shl(v),
-            0x74 | 0x7c => a = a.wrapping_shr(v),
-            0x84 => a = a.wrapping_neg(),
-            0x00 => a = k,
-            0x01 => x = k,
-            0x80 => a = 64,
-            0x81 => x = 64,
-            0x60 => a = m[k as usize & 15],
-            0x61 => x = m[k as usize & 15],
-            0x02 => m[k as usize & 15] = a,
-            0x03 => m[k as usize & 15] = x,
-            0x07 => x = a,
-            0x87 => a = x,
-            _ => return KILL_PROCESS,
+    let mut s = State { a: 0, x: 0, m: [0; 16], at: 0 };
+    while let Some(i) = p.get(s.at) {
+        if let Some(r) = step(*i, data, &mut s) {
+            return r;
         }
     }
     KILL_PROCESS
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    enum Expected {
+        Next(u32),
+        Return(u32),
+    }
+
+    fn instruction(code: u16, jt: usize, jf: usize, k: u32) -> u64 {
+        code as u64 | (jt as u64) << 16 | (jf as u64) << 24 | (k as u64) << 32
+    }
+
+    fn forms(base: u16) -> (u16, bool) {
+        let x: bool = kani::any();
+        (base | if x { 8 } else { 0 }, x)
+    }
+
+    fn source(code: u16, x: u32, k: u32) -> u32 {
+        if code & 8 != 0 {
+            x
+        } else {
+            k
+        }
+    }
+
+    fn reference(code: u16, a: u32, x: u32, k: u32) -> Expected {
+        let v = source(code, x, k);
+        match code {
+            0x04 | 0x0c => Expected::Next((a as u64 + v as u64) as u32),
+            0x14 | 0x1c => Expected::Next((a as u64).wrapping_sub(v as u64) as u32),
+            0x24 | 0x2c => Expected::Next((a as u64 * v as u64) as u32),
+            0x34 | 0x3c | 0x94 | 0x9c if v == 0 => Expected::Return(0),
+            0x34 | 0x3c => Expected::Next(a / v),
+            0x94 | 0x9c => Expected::Next(a % v),
+            0x54 | 0x5c => Expected::Next(a & v),
+            0x44 | 0x4c => Expected::Next(a | v),
+            0xa4 | 0xac => Expected::Next(a ^ v),
+            0x64 | 0x6c => Expected::Next(((a as u64) << (v & 31)) as u32),
+            0x74 | 0x7c => Expected::Next(a >> (v & 31)),
+            0x84 => Expected::Next(((!a) as u64 + 1) as u32),
+            _ => unreachable!(),
+        }
+    }
+
+    fn check_alu(code: u16, a: u32, x: u32, k: u32) {
+        let mut s = State { a, x, m: [0; 16], at: 0 };
+        let r = step(instruction(code, 0, 0, k), &[0; 16], &mut s);
+        match reference(code, a, x, k) {
+            Expected::Next(want) => assert!(r.is_none() && s.a == want && s.at == 1),
+            Expected::Return(want) => assert!(r == Some(want) && s.at == 1),
+        }
+    }
+
+    #[kani::proof]
+    fn filter_alu_add() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x04, a, x, k);
+        check_alu(0x0c, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_sub() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x14, a, x, k);
+        check_alu(0x1c, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_mul() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x24, a, x, k);
+        check_alu(0x2c, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_div() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        kani::assume(k != 0);
+        check_alu(0x34, a, x, k);
+        let (ax, xx, kx) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x3c, ax, xx, kx);
+        kani::cover!(k == 1);
+        kani::cover!(xx == 0);
+        kani::cover!(kx == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_mod() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        kani::assume(k != 0);
+        check_alu(0x94, a, x, k);
+        let (ax, xx, kx) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x9c, ax, xx, kx);
+        kani::cover!(k == 1);
+        kani::cover!(xx == 0);
+        kani::cover!(kx == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_and() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x54, a, x, k);
+        check_alu(0x5c, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_or() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x44, a, x, k);
+        check_alu(0x4c, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_xor() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0xa4, a, x, k);
+        check_alu(0xac, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_lsh() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        kani::assume(k < 32);
+        check_alu(0x64, a, x, k);
+        let (ax, xx, kx) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x6c, ax, xx, kx);
+        kani::cover!(k == 31);
+        kani::cover!(xx >= 32);
+        kani::cover!(kx == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_rsh() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        kani::assume(k < 32);
+        check_alu(0x74, a, x, k);
+        let (ax, xx, kx) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x7c, ax, xx, kx);
+        kani::cover!(k == 31);
+        kani::cover!(xx >= 32);
+        kani::cover!(kx == u32::MAX);
+    }
+
+    #[kani::proof]
+    fn filter_alu_neg() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        check_alu(0x84, a, x, k);
+        kani::cover!(a == 0);
+        kani::cover!(a == u32::MAX);
+    }
+
+    fn load_valid(code: u16, k: u32) -> bool {
+        valid(&[instruction(code, 0, 0, k), instruction(0x06, 0, 0, ALLOW)])
+    }
+
+    #[kani::proof]
+    fn filter_load_checks_div_and_shifts() {
+        let (div, div_x) = forms(0x34);
+        let (lsh, lsh_x) = forms(0x64);
+        let (rsh, rsh_x) = forms(0x74);
+        let k: u32 = kani::any();
+        assert!(load_valid(div, k) == (div_x || k != 0));
+        assert!(load_valid(lsh, k) == (lsh_x || k < 32));
+        assert!(load_valid(rsh, k) == (rsh_x || k < 32));
+        let div_zero_x = div_x && k == 0;
+        let div_zero_k = !div_x && k == 0;
+        let lsh_top = !lsh_x && k == 31;
+        let rsh_large = !rsh_x && k == 32;
+        kani::cover!(div_zero_x);
+        kani::cover!(div_zero_k);
+        kani::cover!(lsh_top);
+        kani::cover!(rsh_large);
+    }
+
+    #[kani::proof]
+    fn filter_load_refuses_mod_and_neg_x() {
+        let (mod_code, mod_x) = forms(0x94);
+        let k: u32 = kani::any();
+        assert!(!load_valid(mod_code, k));
+        assert!(!load_valid(0x8c, k));
+        assert!(load_valid(0x84, k));
+        kani::cover!(mod_x);
+        kani::cover!(!mod_x && k == 0);
+    }
+
+    #[kani::proof]
+    fn filter_load_checks_jumps() {
+        let (code, _) = forms([0x15, 0x25, 0x35, 0x45][kani::any::<u8>() as usize & 3]);
+        let (jt, jf, k) = (kani::any::<u8>() as usize, kani::any::<u8>() as usize, kani::any::<u32>());
+        let end = instruction(0x06, 0, 0, ALLOW);
+        assert!(valid(&[instruction(code, jt, jf, k), end, end]) == (jt < 2 && jf < 2));
+        assert!(valid(&[instruction(0x05, jt, jf, k), end, end]) == (k < 2));
+        kani::cover!(jt == 1 && jf == 1 && k == 1);
+        kani::cover!(jt == 2);
+        kani::cover!(k == 2);
+    }
+
+    fn condition(code: u16, a: u32, x: u32, k: u32) -> bool {
+        let v = source(code, x, k);
+        match code {
+            0x15 | 0x1d => a == v,
+            0x25 | 0x2d => a > v,
+            0x35 | 0x3d => a >= v,
+            0x45 | 0x4d => a & v != 0,
+            _ => unreachable!(),
+        }
+    }
+
+    fn check_conditional(code: u16, a: u32, x: u32, k: u32, jt: usize, jf: usize, at: usize, left: usize) {
+        kani::assume(at < MOST && left < MOST - at);
+        kani::assume(jump_valid(code, jt, jf, k, left));
+        let mut s = State { a, x, m: [0; 16], at };
+        let r = step(instruction(code, jt, jf, k), &[0; 16], &mut s);
+        let offset = if condition(code, a, x, k) { jt } else { jf };
+        assert!(r.is_none() && s.at as u64 == at as u64 + 1 + offset as u64);
+        assert!(s.at <= at + left);
+    }
+
+    fn conditional(base: u16) {
+        let (code, x_form) = forms(base);
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        let (jt, jf) = (kani::any::<u8>() as usize, kani::any::<u8>() as usize);
+        let (at, left) = (kani::any(), kani::any());
+        check_conditional(code, a, x, k, jt, jf, at, left);
+        kani::cover!(x_form);
+        kani::cover!(!x_form);
+        kani::cover!(condition(code, a, x, k));
+        kani::cover!(!condition(code, a, x, k));
+        kani::cover!(jt == 0 && jf == 0);
+    }
+
+    #[kani::proof]
+    fn filter_jump_eq() {
+        conditional(0x15);
+    }
+
+    #[kani::proof]
+    fn filter_jump_gt() {
+        conditional(0x25);
+    }
+
+    #[kani::proof]
+    fn filter_jump_ge() {
+        conditional(0x35);
+    }
+
+    #[kani::proof]
+    fn filter_jump_set() {
+        conditional(0x45);
+    }
+
+    #[kani::proof]
+    fn filter_jump_always() {
+        let (k, at, left) = (kani::any::<u32>(), kani::any::<usize>(), kani::any::<usize>());
+        kani::assume(at < MOST && left < MOST - at);
+        kani::assume(jump_valid(0x05, 0, 0, k, left));
+        let mut s = State { a: kani::any(), x: kani::any(), m: [0; 16], at };
+        let r = step(instruction(0x05, 0, 0, k), &[0; 16], &mut s);
+        assert!(r.is_none() && s.at as u64 == at as u64 + 1 + k as u64);
+        assert!(s.at <= at + left);
+        kani::cover!(k == 0);
+        kani::cover!(k > 0);
+    }
+
+    #[kani::proof]
+    fn filter_step_preserves_the_program_bounds() {
+        let (code, jt, jf, k) = (kani::any::<u16>(), kani::any::<u8>(), kani::any::<u8>(), kani::any::<u32>());
+        let (at, left) = (kani::any::<usize>(), kani::any::<usize>());
+        kani::assume(at < MOST && left < MOST - at);
+        kani::assume(jump_valid(code, jt as usize, jf as usize, k, left));
+        let mut s = State { a: kani::any(), x: kani::any(), m: kani::any(), at };
+        let data: [u32; 16] = kani::any();
+        let _ = step(instruction(code, jt as usize, jf as usize, k), &data, &mut s);
+        assert!(s.at > at && s.at <= at + left + 1);
+        kani::cover!(code == 0x20);
+        kani::cover!(code == 0x05 && k == 0);
+        kani::cover!(code == 0x15 && jt == 0 && jf == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn filter_run_is_safe_for_accepted_programs() {
+        let (a, x, k) = (kani::any(), kani::any(), kani::any());
+        let (alu, x_form) = forms(0x04);
+        let arithmetic: bool = kani::any();
+        let p = if arithmetic {
+            [instruction(0x00, 0, 0, a), instruction(0x01, 0, 0, x), instruction(alu, 0, 0, k), instruction(0x16, 0, 0, 0)]
+        } else {
+            [instruction(0x00, 0, 0, a), instruction(0x15, 1, 0, k), instruction(0x00, 0, 0, x), instruction(0x16, 0, 0, 0)]
+        };
+        assert!(valid(&p));
+        let data: [u32; 16] = kani::any();
+        let got = run(&p, &data);
+        if arithmetic {
+            assert!(got == (a as u64 + source(alu, x, k) as u64) as u32);
+        } else {
+            assert!(got == if a == k { a } else { x });
+        }
+        let arithmetic_x = arithmetic && x_form;
+        let arithmetic_k = arithmetic && !x_form;
+        let jump_equal = !arithmetic && a == k;
+        let jump_unequal = !arithmetic && a != k;
+        kani::cover!(arithmetic_x);
+        kani::cover!(arithmetic_k);
+        kani::cover!(jump_equal);
+        kani::cover!(jump_unequal);
+    }
 }
 
 impl K<'_> {

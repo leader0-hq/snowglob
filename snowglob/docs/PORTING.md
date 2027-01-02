@@ -17,7 +17,7 @@ hosts; it is gone, and with it every test on such a host.
 |---|---|
 | `snowglob check` | whether this host can run guests, what is slower or limited here. A line "not tried" needs what another line calls IMPOSSIBLE: mend that one first |
 | `scripts/restricted.sh BINARY` | as nobody without capabilities and W+X memory, with 256 descriptors and 84 GiB of address space, a guest runs; with 64 descriptors, 8 GiB or no /proc, snowglob says what is missing and stops. Inside Docker, under its default seccomp profile, where Docker runs. Needs root |
-| `scripts/ordering.sh` | memory ordering of page reference counts, of cold pages and of the table of measured CPUs, exhaustively, under the C11 model |
+| `scripts/ordering.sh` | memory ordering of page reference counts, of cold pages and of the table of measured CPUs, and the hand-offs of a machine's CPUs, the scheduler and the watchdog, under the C11 model, the larger ones within 2 or 3 preemptions; with `--lines` only that the models still follow the code |
 | `scripts/check.sh full` | all of these and each test suite |
 
 Build needs beyond Rust: `gcc`, and `musl-tools` for the static program (`ring`, a dependency of the TLS library, contains C code).

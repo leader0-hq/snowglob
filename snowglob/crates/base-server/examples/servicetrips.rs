@@ -5,7 +5,8 @@
 //! machine is asleep before each, so each trip wakes it from the thread that reads the connections. GAP_US passes between
 //! trips: 0 for trips back to back, some hundreds for a server whose threads have gone to sleep meanwhile. Each round starts every
 //! binary afresh, in an order that changes with each round. Every answer is checked. Prints p50 and p99 of a trip in µs for
-//! each binary, over all rounds. Run it on a quiet machine, and say what else ran.
+//! each binary, over all rounds, and the CPU time of the server's threads: per trip, and per second while nobody sends (a second
+//! that begins 100 ms after the last trip). Run it on a quiet machine, and say what else ran.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
@@ -15,7 +16,15 @@ use snowglob_base_server::auth::{Auth, Limits};
 use snowglob_base_server::run::Client;
 use snowglob_base_server::util::J;
 
-fn trips(bin: &str, n: usize, gap: Duration, round: usize) -> Vec<u64> {
+/// Nanoseconds that all threads of `pid` have run, from /proc/PID/task/*/schedstat.
+fn cpu_ns(pid: u32) -> u64 {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    let one = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').next()?.parse::<u64>().ok();
+    tasks.filter_map(|t| one(t.ok()?)).sum()
+}
+
+/// Each trip in ns; the server's CPU time in ns during the trips, and in the idle second after them.
+fn trips(bin: &str, n: usize, gap: Duration, round: usize) -> (Vec<u64>, u64, u64) {
     let dir = std::env::temp_dir().join(format!("servicetrips-{}-{round}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -45,7 +54,11 @@ fn trips(bin: &str, n: usize, gap: Duration, round: usize) -> Vec<u64> {
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut back = [0u8; 16];
     let mut ns = Vec::with_capacity(n);
+    let mut cpu0 = 0;
     for i in 0..n + 100 {
+        if i == 100 {
+            cpu0 = cpu_ns(child.id());
+        }
         std::thread::sleep(gap);
         let line = format!("{:015}\n", i);
         let at = Instant::now();
@@ -58,10 +71,15 @@ fn trips(bin: &str, n: usize, gap: Duration, round: usize) -> Vec<u64> {
             ns.push(took);
         }
     }
+    let busy = cpu_ns(child.id()) - cpu0;
+    std::thread::sleep(Duration::from_millis(100));
+    let cpu1 = cpu_ns(child.id());
+    std::thread::sleep(Duration::from_secs(1));
+    let idle = cpu_ns(child.id()) - cpu1;
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
-    ns
+    (ns, busy, idle)
 }
 
 fn main() {
@@ -69,19 +87,28 @@ fn main() {
     let (n, rounds, gap): (usize, usize, u64) = (a[1].parse().unwrap(), a[2].parse().unwrap(), a[3].parse().unwrap());
     let bins = &a[4..];
     let mut all: Vec<Vec<u64>> = vec![vec![]; bins.len()];
+    let (mut busy, mut idle) = (vec![0u64; bins.len()], vec![0u64; bins.len()]);
     for r in 0..rounds {
         for k in 0..bins.len() {
             let i = (k + r) % bins.len();
-            let got = trips(&bins[i], n, Duration::from_micros(gap), r);
+            let (got, b, s) = trips(&bins[i], n, Duration::from_micros(gap), r);
+            busy[i] += b;
+            idle[i] += s;
             let mut one = got.clone();
             one.sort_unstable();
             eprintln!("round {r} {}: p50 {} µs", bins[i], one[one.len() / 2] / 1000);
             all[i].extend(got);
         }
     }
-    for (b, v) in bins.iter().zip(&mut all) {
+    for (i, (b, v)) in bins.iter().zip(&mut all).enumerate() {
         v.sort_unstable();
         let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
-        println!("{b}: {} trips, p50 {:.1} µs, p99 {:.1} µs", v.len(), at(0.5), at(0.99));
+        let (per_trip, per_s) = (busy[i] as f64 / v.len() as f64 / 1000.0, idle[i] as f64 / rounds as f64 / 1e6);
+        println!(
+            "{b}: {} trips, p50 {:.1} µs, p99 {:.1} µs; server CPU {per_trip:.1} µs per trip, {per_s:.2} ms per idle second",
+            v.len(),
+            at(0.5),
+            at(0.99)
+        );
     }
 }

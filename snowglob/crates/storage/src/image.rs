@@ -248,10 +248,10 @@ pub mod disk {
     //! `snowglob_flake::cold`.
     use super::*;
     use crate::shared::{crc32c, page_sum};
-    use snowglob_flake::cold::Source;
+    use snowglob_flake::cold::{Kept, Source};
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-    use std::sync::{Arc, OnceLock, RwLock, Weak};
+    use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
     /// Room that a large image leaves on the disk, for the sessions.
     const LEAVE: u64 = 1 << 30;
@@ -265,13 +265,27 @@ pub mod disk {
     struct Left(AtomicBool, OnceLock<Box<dyn std::any::Any + Send + Sync>>);
     /// Cold pages that were written to a new file, with their place there and the checksum.
     pub(super) type Written = Vec<(Frame, (u64, u32))>;
-    /// The pages that are read from a file, for whoever holds its name. It keeps nothing open.
-    pub(super) struct Readers(Weak<Pages>);
+    /// The pages that are read from a file, for whoever holds its name. It keeps the file open only for pages that are read from another
+    /// file now and are noted to be in this one too (`cold::also`), until it is left.
+    pub(super) struct Readers(Weak<Pages>, Mutex<Option<Kept>>);
     impl Readers {
         pub fn leave(&self) {
+            let kept = self.kept().take();
             if let Some(p) = self.0.upgrade() {
                 p.5 .0.store(true, Relaxed);
+                // What another file has too is read from there, so that this one can go.
+                snowglob_flake::cold::move_away(&(p as Arc<dyn Source>));
             }
+            drop(kept);
+        }
+        pub fn keep(&self, pages: &super::Pages) {
+            *self.kept() = pages.0.values().find_map(snowglob_flake::cold::keep);
+        }
+        pub fn compared(&self) {
+            self.kept().take_if(|k| !k.is_noted());
+        }
+        fn kept(&self) -> std::sync::MutexGuard<'_, Option<Kept>> {
+            self.1.lock().unwrap_or_else(|e| e.into_inner())
         }
         pub fn until_closed<T: std::any::Any + Send + Sync>(&self, keep: impl FnOnce() -> T) {
             if let Some(p) = self.0.upgrade() {
@@ -289,10 +303,10 @@ pub mod disk {
     pub(super) fn take_over(f: File, path: &Path, v: Written, of: u16) -> Readers {
         let (frames, places): (Vec<Frame>, Vec<(u64, u32)>) = v.into_iter().unzip();
         let p = Arc::new(Pages(f, path.into(), RwLock::new(places), Some(of), Arc::default(), Left::default()));
-        let readers = Readers(Arc::downgrade(&p));
-        // None moved: the file is closed here.
-        snowglob_flake::cold::take_over(&frames.into_iter().zip(0..).collect::<Vec<_>>(), &(p as Arc<dyn Source>));
-        readers
+        let readers = Arc::downgrade(&p);
+        // None moved, and none noted: the file is closed here.
+        let (_, kept) = snowglob_flake::cold::take_over_or_note(&frames.into_iter().zip(0..).collect::<Vec<_>>(), &(p as Arc<dyn Source>));
+        Readers(readers, Mutex::new(kept))
     }
     /// With the place, so that no page is taken for another.
     fn sum(at: u64, p: &[u8; PAGE_SIZE]) -> u32 {
@@ -315,10 +329,18 @@ pub mod disk {
             });
             if let Err(e) = &r {
                 self.4.store(true, Relaxed);
+                FAILED.with(|n| n.set(n.get() + 1));
                 eprintln!("snowglob: cannot read {} at {at}: {e}", self.1.display());
             }
             r.is_ok()
         }
+    }
+    thread_local! {
+        static FAILED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    /// How many pages this thread could not read so far, of any file.
+    pub fn failed() -> u64 {
+        FAILED.with(|n| n.get())
     }
     fn unchecked() -> bool {
         static NO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -426,13 +448,19 @@ pub mod disk {
         let of = whose(&meta);
         let unread = Arc::new(AtomicBool::new(false));
         let from = Arc::new(Pages(f, path.into(), RwLock::new(places), of, unread.clone(), Left::default()));
-        let readers = Some(Readers(Arc::downgrade(&from)));
+        let readers = Some(Readers(Arc::downgrade(&from), Mutex::default()));
         let frames = Frame::cold(&(from as Arc<dyn Source>), &keys);
         let image = super::ImageFile { path: path.into(), f: None, len: size, unread: Some(unread), cold: vec![], readers };
         Ok((image, meta, super::Pages(ids.into_iter().zip(frames).collect())))
     }
 }
 
+/// How many pages that stayed on the disk this thread could not read so far, of any file. Whoever fails to decode a machine and sees it grow
+/// has a host's error, also where the page was shared with another file (`ImageFile::unread` tells of its own only).
+#[cfg(feature = "native")]
+pub fn failed_reads() -> u64 {
+    disk::failed()
+}
 /// The metadata of the last commit, for whoever wants nothing else: pages are skipped unread, and the file stays as it is.
 pub fn meta(path: &Path) -> Option<Vec<u8>> {
     let f = File::open(path).ok()?;
@@ -555,7 +583,17 @@ impl ImageFile {
         #[cfg(not(feature = "native"))]
         let _ = (f, of);
     }
-    /// The file was replaced or is deleted. Pages that are only there are read from it until another file takes them over.
+    /// `f` compares the `pages` that were read from this file with those of others, and may put others' frames in their place. The file stays
+    /// open meanwhile, and after that only if one of those may be read from it later (`cold::also`).
+    pub fn compare(&self, pages: &mut Pages, f: impl FnOnce(&mut Pages)) {
+        #[cfg(feature = "native")]
+        self.readers.iter().for_each(|r| r.keep(pages));
+        f(pages);
+        #[cfg(feature = "native")]
+        self.readers.iter().for_each(disk::Readers::compared);
+    }
+    /// The file was replaced or is deleted. Pages that another file has too are read from that one; those that are only there are read
+    /// from it until another file takes them over.
     pub fn leave(&self) {
         #[cfg(feature = "native")]
         self.readers.iter().for_each(disk::Readers::leave);

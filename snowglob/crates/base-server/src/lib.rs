@@ -26,7 +26,7 @@ pub mod pull;
 pub mod registry;
 /// Memory: how much there is for guests and who may have more (crates/base-sched), and whose pages a machine takes.
 pub mod room {
-    pub use crate::whose::Whose;
+    pub use crate::whose::{share_pages, Seen, Shared, Whose};
     pub use snowglob_base_sched::room::*;
 }
 pub mod run;

@@ -119,7 +119,7 @@ impl Api {
     pub(super) fn delete_session(&self, name: &str) -> Result<(), Fail> {
         if self.hub.sound(name).is_err() {
             let n = name.to_string();
-            return match self.on_clerk(move |h| h.delete_damaged(&n)) {
+            return match self.on_clerk(move |h| h.delete_damaged(&n))? {
                 Some(lsn) => self.stored(None, lsn),
                 None => self.hub.sound(name),
             };

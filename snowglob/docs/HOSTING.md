@@ -21,7 +21,7 @@ The service talks to open servers **only** through these interfaces, never by pa
 |---|---|
 | Start, stop, fork, exec, read files in a tenant's machines | The HTTP data plane, [HTTP_API.md](HTTP_API.md) (`/v1/sessions`, `/v1/sessions/:id/exec`, `/v1/sessions/:id/fork`, `/v1/sessions/:id/files`, …) |
 | Administration of tenants and their keys | `snowglob keys add LABEL --tenant NAME`, `list`, `revoke ID`, and the key file; with `--multi` each tenant has a worker process and a data directory of its own ([OPERATING.md](OPERATING.md)) |
-| Usage counts for metering and quotas | `GET /v1/disk` (who holds what on disk), `GET /v1/stats` (admin: memory, pauses), the usage counts in `GET /api/console/stats`, and the per-session `Status` fields |
+| Usage counts for metering and quotas | `GET /v1/disk` (who holds what on disk), `GET /v1/stats` (admin: memory, pauses), the usage counts in `GET /api/console/stats` (a key that may manage), and the per-session `Status` fields |
 | Images and templates a tenant can start from | `GET /v1/templates`, `POST /v1/templates`, `snowglob image … --tenant NAME` |
 
 If the service needs more — starting a tenant's worker on a given host, moving a session to another host — that is added to the **open** server as a public interface with a test, not kept as a closed fork. The open repository stays the one that is proven, attacked and tested.

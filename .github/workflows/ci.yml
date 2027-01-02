@@ -129,7 +129,7 @@ jobs:
         with: { tool: cargo-deny }
       # surface: what Linux can reach of the engine (scripts/surface.py), after clippy, whose build it shares; about half a minute more.
       - if: needs.scope.outputs.docs != 'yes'
-        run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,controls-named,unsafe,night,native-runner,release-scripts,licences,cheats,clippy,surface
+        run: scripts/check.sh fast --only fmt,shell,links,places,sums,switches,controls-named,unsafe,night,native-runner,ordering-lines,release-scripts,licences,cheats,clippy,surface
       # Docs alone: the checks of text, which need no toolchain.
       - if: needs.scope.outputs.docs == 'yes'
         run: scripts/check.sh fast --only links,places,sums,switches,unsafe,cheats

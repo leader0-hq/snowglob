@@ -246,3 +246,72 @@ fn nobody_runs_while_the_host_copies() {
     let n: Vec<u64> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
     assert!(n[0] >= 20 && n[1] <= 1 && l.ends_with("Ok(())"), "{l}");
 }
+
+/// The case for `copies_read_back_share_pages_and_keep_their_writes` and its control: a machine that has worked is
+/// stored as a checkpoint is stored, then read back twice, and the two reads share their pages by content, as two
+/// copies read back at a start do (issue #176). Both decoded machines then run the guest, which writes its pages
+/// and checks them every round: a write in one must not change the other.
+#[test]
+#[ignore = "one case, started by the tests below"]
+fn readback() {
+    native::NCPU.store(2, Relaxed);
+    native::start();
+    let dir = std::env::temp_dir().join(format!("snowglob-copies-readback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = Smp::new(machine(), 2, None);
+    first.start();
+    // Let it work, so that its pages hold what the guest wrote.
+    if let Err(e) = go(&first) {
+        println!("COPIES before any read-back: {e}");
+        // SAFETY: the guest is still at work, and nothing here is worth an orderly end.
+        unsafe { libc::_exit(0) }
+    }
+    first.freeze();
+    // Store the machine as a checkpoint is stored, and read it back twice, as two copies are read at a start.
+    let path = dir.join("ckpt");
+    let seen = snowglob_base_server::room::Seen::default();
+    first.with(|m, _| {
+        let mut pager = snowglob_storage::image::Pager::default();
+        let recs: Vec<Vec<u8>> = pager.encode(true, |o, s| m.encode(None, o, s)).collect();
+        snowglob_storage::image::ImageFile::create(&path).unwrap().append(recs).unwrap();
+    });
+    let read = || {
+        let (_, meta, mut pages) = snowglob_storage::image::ImageFile::read_cold(&path, |_| 0).unwrap();
+        snowglob_base_server::room::share_pages(&mut pages, &seen, 0);
+        (meta, pages)
+    };
+    let (m1, mut p1) = read();
+    let (m2, mut p2) = read();
+    let shared = !p1.0.is_empty() && p1.0.iter().all(|(id, f)| p2.0[id].index() == f.index());
+    let (a, b) =
+        (Smp::new(Machine::decode(None, &m1, &mut p1).unwrap(), 2, None), Smp::new(Machine::decode(None, &m2, &mut p2).unwrap(), 2, None));
+    a.start();
+    b.start();
+    let mut bad = vec![];
+    if !shared {
+        bad.push("the two reads share no page".to_string());
+    }
+    for (who, s) in [("the first read", &a), ("the second read", &b), ("the first read again", &a)] {
+        bad.extend(go(s).err().map(|e| format!("{who}: {e}")));
+    }
+    println!("COPIES {}", if bad.is_empty() { "ok".into() } else { bad.join("; ") });
+    // SAFETY: the guests are still at work, and nothing here is worth an orderly end.
+    unsafe { libc::_exit(0) }
+}
+
+/// Copies that come back from the disk share their pages by content, as a restart makes them, and a write in one
+/// must not change another: the frames are one, and the engine's copy-on-write keeps them apart (issue #176).
+#[test]
+fn copies_read_back_share_pages_and_keep_their_writes() {
+    assert_eq!(run_one("readback", &[]).0, "COPIES ok");
+}
+
+/// The control: PK_ALLWRITE=1 lets a guest write a page that another machine shares in place, without the
+/// copy-on-write, and the other machine's guest notices the other's words.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_write_to_a_page_shared_by_a_read_back_is_noticed() {
+    let (l, said) = run_one("readback", &[("PK_ALLWRITE", "1")]);
+    assert!(l.contains("WRONG in round"), "the control found nothing: {l} {said}");
+    assert_eq!(run_one("readback", &[]).0, "COPIES ok", "without the fault");
+}

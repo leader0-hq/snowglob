@@ -32,6 +32,148 @@ fn two_runs_share_no_port() {
     let both: Vec<&str> = mine.split(',').filter(|p| theirs.contains(p)).collect();
     assert!(theirs.len() == 300 && both.is_empty(), "{} of {} ports given out twice", both.len(), theirs.len());
 }
+fn ephemeral_exec(c: &mut Client, command: &str, timeout_ms: u64) -> std::io::Result<(u16, J)> {
+    let q = format!("{{\"command\":{},\"ephemeral\":true,\"timeout_ms\":{timeout_ms}}}", J::from(command));
+    let (st, b) = c.call("POST", "/v1/sessions/ephemeral/exec", q.as_bytes())?;
+    Ok((st, J::parse(&b).map_err(std::io::Error::other)?))
+}
+
+fn extra_listeners(s: &Server, before: &[u16]) -> Vec<u16> {
+    listening(s.child.id()).into_iter().filter(|p| !before.contains(p)).collect()
+}
+
+fn wait_for_extra_listeners(s: &Server, before: &[u16], count: usize) -> Vec<u16> {
+    let t0 = Instant::now();
+    loop {
+        let extra = extra_listeners(s, before);
+        if extra.len() == count {
+            return extra;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10) && extra.len() < count, "listeners: {extra:?}, before: {before:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn echo(port: u16, text: &str) -> std::io::Result<Vec<u8>> {
+    let mut t = TcpStream::connect(("127.0.0.1", port))?;
+    t.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let want = format!("{text}\n");
+    t.write_all(want.as_bytes())?;
+    let mut got = vec![0; want.len()];
+    t.read_exact(&mut got)?;
+    Ok(got)
+}
+
+#[test]
+fn ephemeral_listeners_close_and_named_ports_stay() {
+    let s = Server::new("ephemeral-listeners", "delta");
+    let mut c = s.client();
+    assert_eq!(exec(&mut c, "named", "serve 7000").unwrap().0, 0);
+    let named = services(&s, "named").get("services").arr()[0].get("tap_port").u64().unwrap() as u16;
+    assert_eq!(echo(named, "named before").unwrap(), b"named before\n");
+    let before = listening(s.child.id());
+    for _ in 0..100 {
+        let (st, j) = ephemeral_exec(&mut c, "serve 7000; sleep 10; echo done", 10_000).unwrap();
+        assert_eq!(st, 200, "{j}");
+        assert_eq!(j.get("result").get("exit_code").u64(), Some(0), "{j}");
+        assert_eq!(j.get("result").get("output").str(), Some("done\n"), "{j}");
+    }
+    assert_eq!(listening(s.child.id()), before, "ephemeral listeners stayed open");
+    assert_eq!(echo(named, "named after").unwrap(), b"named after\n");
+}
+
+/// A port that is opened after the command has ended, in the same slice, finds the machine deleted: nobody would close it again.
+#[test]
+fn a_port_opened_after_the_end_of_an_ephemeral_command_is_not_bound() {
+    let s = Server::new("ephemeral-late", "delta");
+    let mut c = s.client();
+    let before = listening(s.child.id());
+    for _ in 0..20 {
+        let (st, j) = ephemeral_exec(&mut c, "exit-serve 7000", 10_000).unwrap();
+        assert_eq!(st, 200, "{j}");
+        assert_eq!(j.get("result").get("exit_code").u64(), Some(0), "{j}");
+    }
+    // The answer goes out before the rest of the slice's events are taken.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(listening(s.child.id()), before, "a late ephemeral listener stayed open");
+}
+
+#[test]
+fn a_timed_out_ephemeral_listener_closes() {
+    let s = Server::new("ephemeral-timeout", "delta");
+    let before = listening(s.child.id());
+    let (st, j) = ephemeral_exec(&mut s.client(), "serve 7000; sleep 10000", 250).unwrap();
+    assert_eq!(st, 200, "{j}");
+    assert_eq!(j.get("result").get("exit_code").u64(), Some(124), "{j}");
+    assert!(j.get("error").str().is_some_and(|e| e.contains("timed out")), "{j}");
+    assert_eq!(listening(s.child.id()), before, "a timed out ephemeral listener stayed open");
+}
+
+#[test]
+fn simultaneous_ephemeral_listeners_keep_their_own() {
+    let mut s = Server::new("ephemeral-together", "delta");
+    let before = listening(s.child.id());
+    let spawn = |command: &'static str| {
+        let (port, key) = (s.port, s.key.clone());
+        std::thread::spawn(move || {
+            let mut c = Client::new(&format!("127.0.0.1:{port}"), &key)?;
+            ephemeral_exec(&mut c, command, 10_000)
+        })
+    };
+    let first = spawn("serve 7000; sleep 10000");
+    let first_port = wait_for_extra_listeners(&s, &before, 1)[0];
+    let second = spawn("serve 7000; sleep 10000");
+    let both = wait_for_extra_listeners(&s, &before, 2);
+    let second_port = *both.iter().find(|p| **p != first_port).unwrap();
+    assert_ne!(first_port, second_port);
+    assert_eq!(echo(first_port, "first").unwrap(), b"first\n");
+    assert_eq!(echo(second_port, "second").unwrap(), b"second\n");
+    let mut crash = TcpStream::connect(("127.0.0.1", second_port)).unwrap();
+    crash.write_all(b"panic\n").unwrap();
+    let second_result = second.join().unwrap();
+    drop(crash);
+    let after = listening(s.child.id());
+    let second_closed = !after.contains(&second_port);
+    let first_listed = after.contains(&first_port);
+    let first_answered = echo(first_port, "after").is_ok_and(|got| got == b"after\n");
+    let second_crashed =
+        second_result.as_ref().is_ok_and(|(st, j)| *st == 200 && j.get("error").str().is_some_and(|e| e.contains("crashed")));
+    let second_description = match &second_result {
+        Ok((st, j)) => format!("{st}: {j}"),
+        Err(e) => e.to_string(),
+    };
+    s.crash();
+    let _ = first.join();
+    assert!(second_crashed, "the second machine did not crash: {second_description}");
+    assert!(second_closed, "the crashed ephemeral listener stayed open");
+    assert!(first_listed && first_answered, "an ephemeral crash closed another machine's listener");
+}
+
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "needs the feature hostile: check.sh, step controls")]
+fn ephemeral_listener_controls_are_noticed() {
+    let run = |name: &str, fault: Option<&str>| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        if let Some(fault) = fault {
+            c.env(fault, "1");
+        }
+        let out = c.args(["--exact", name, "--nocapture"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text)
+    };
+    for (name, fault, needle) in [
+        ("ephemeral_listeners_close_and_named_ports_stay", "PK_FINISHKEEPS", "ephemeral listeners stayed open"),
+        ("a_port_opened_after_the_end_of_an_ephemeral_command_is_not_bound", "PK_LATELISTEN", "a late ephemeral listener stayed open"),
+        ("a_timed_out_ephemeral_listener_closes", "PK_FINISHKEEPS", "a timed out ephemeral listener stayed open"),
+        ("simultaneous_ephemeral_listeners_keep_their_own", "PK_UNBIND_SID", "an ephemeral crash closed another machine's listener"),
+    ] {
+        let (passed, text) = run(name, None);
+        assert!(passed, "{name} without {fault}: {text}");
+        let (passed, text) = run(name, Some(fault));
+        assert!(!passed && text.contains(needle), "{name} with {fault}: {text}");
+    }
+}
+
 #[test]
 #[ignore = "needs SNOWGLOB_SDK_PY=DIR"]
 fn published_python_client() {
@@ -662,9 +804,9 @@ fn slow_strangers_hold_up_nobody() {
         let kinds = [
             ("nothing", String::new()),
             ("half a head", "GET /v1/sessions HTTP/1.1\r\nHost: x\r\n".into()),
-            ("half a body", "POST /api/console/login HTTP/1.1\r\nContent-Length: 50\r\n\r\n{".into()),
-            ("an endless body", "POST /api/console/login HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n".into()),
-            ("a refused body", "PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nContent-Length: 999999\r\n\r\n".into()),
+            ("half a body", "POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{".into()),
+            ("an endless body", "POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n".into()),
+            ("a refused body", "PUT /v1/sessions/a/files?path=x HTTP/1.1\r\nHost: x\r\nContent-Length: 999999\r\n\r\n".into()),
             ("idle after a request", many(1)),
             ("reads nothing", many(300)),
         ];

@@ -31,8 +31,14 @@ impl Store {
     spec fn child(self, n: u32, i: int) -> u32 {
         if self.kids.contains_key(n) { self.kids[n][i] } else { 0 }
     }
+    pub(crate) closed spec fn empty(self, n: u32) -> bool {
+        self.rc.contains_key(n) && forall|i: int| 0 <= i < FAN ==> !is_ref(self.level[n], #[trigger] self.kids[n][i])
+    }
+    pub(crate) closed spec fn removed(self, n: u32) -> Store {
+        Store { rc: self.rc.remove(n), kids: self.kids.remove(n), level: self.level.remove(n), ..self }
+    }
     /// Every node in use has a count, 64 slots and a level below 6, and its slots name nodes in use one level below.
-    spec fn wf(self) -> bool {
+    pub(crate) closed spec fn wf(self) -> bool {
         &&& self.rc.dom() == self.kids.dom() && self.kids.dom() == self.level.dom()
         &&& !self.rc.contains_key(0)
         &&& forall|n: u32| #[trigger] self.rc.contains_key(n) ==> self.rc[n] > 0 && self.kids[n].len() == FAN && self.level[n] < MAX_HEIGHT
@@ -70,6 +76,18 @@ impl Store {
         &&& forall|l: nat| l < t.height ==> self.rc.contains_key(#[trigger] self.on_way(t, l, idx)) && self.rc[self.on_way(t, l, idx)] == 1
         &&& self.slot_of(t, idx) > HOLE && self.frc[self.slot_of(t, idx)] == 1
     }
+}
+spec fn last_decref(before: Store, after: Store, n: u32) -> bool {
+    after == before || after == (Store { rc: before.rc.insert(n, 0), ..before })
+}
+proof fn lemma_remove_last(before: Store, middle: Store, after: Store, n: u32)
+    requires before.empty(n), last_decref(before, middle, n), after == middle.removed(n)
+    ensures after == before.removed(n)
+{
+    assert(after.rc =~= before.rc.remove(n));
+    assert(after.kids =~= before.kids.remove(n));
+    assert(after.level =~= before.level.remove(n));
+    assert(after.frc == before.frc);
 }
 spec fn digit_of(idx: u64, level: nat) -> int { ((idx >> (6 * level) as u64) & 63) as int }
 spec fn span_of(level: nat) -> u64 { (1u64 << (6 * level) as u64) }

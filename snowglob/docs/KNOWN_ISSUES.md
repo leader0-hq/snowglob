@@ -3,6 +3,32 @@
 Found by use and not fixed. Security problems are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) instead. Each entry says what happens, how to reproduce it, and on which commit;
 where no second reproduction is recorded, start by reproducing. Remove an entry when its fix is pushed.
 
+## With `--multi`, each busy tenant's server may spin a quarter of a core, charged to nobody (2 January 2027, PR #345, open)
+
+**What happens.** Since PR #345 (issue #335), a worker that has nothing to do stays awake while the clients of a service
+send messages less than 1 ms apart, so that the next message needn't wait for a thread to wake up. If the next message is
+still far off, the worker dozes, then spins briefly before it arrives. The spinning is bounded per server by a token bucket:
+`SPIN_BUDGET` (25 ms) in each `SPIN_WINDOW` (100 ms) in `crates/base-sched/src/sched.rs`, so at most a quarter of one core.
+
+* With `--multi` every tenant is a server of its own, with its own budget. N tenants whose services' clients all send faster
+  than every 1 ms may take N quarters of a core host-wide.
+* The spin is not charged to a tenant or a key. Any client that reaches a published port can start it. It costs less than the
+  traffic that causes it, which already costs the server about a third of a core at 500 µs gaps (`examples/servicetrips.rs`).
+
+**Until it is fixed:** an operator who can't afford this can build with a smaller `SPIN_BUDGET`, or set 0 to turn the spin
+off. Alternatively, limit the CPU of the server's service unit (for example systemd's `CPUQuota=`) or of its cgroup.
+
+**What would close it:** one spin token for the whole host, held by one tenant's server at a time, or the spin charged to the
+key whose message warmed the scheduler, with warming stopped for a key over its share.
+
+**A minor case:** a timer armed with an earlier time while the only free worker dozes is not seen by that worker. `wake_at`
+wakes a sleeper, not the dozer. The timer then waits until the doze ends, at most about 1 ms after the last message, unless
+another worker sleeps and is woken for it.
+
+To reproduce: `servicetrips 2000 5 500 FAKESERVE` prints the server's CPU per trip. The test
+`a_client_cannot_make_the_workers_spin_beyond_the_budget` measures the workers' CPU against the budget, with a control that
+lifts it.
+
 ## Store `tree` is experimental (30 December 2026, by decision)
 
 The owner's decision of 30 December 2026: `--store tree` is outside of what [STORAGE_CONTRACT.md](STORAGE_CONTRACT.md) promises for 1.0 and may be
@@ -215,18 +241,24 @@ as a whole, never single files. Method: `snowglob/arch/faults/report.md` on a br
 
 Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` (the restart also with the default store: 10.5 GiB and 14.5 s); scripts in `snowglob/bench/demos/pg100` on a branch since removed.
 
-* **A restart loses the sharing of copies.** Every fork call is read back whole: its file is a template, and only a template file larger than
-  `--image-in-memory-mib` keeps its pages on the disk. Since 31 December 2026 a session of the default store keeps its pages on the disk
-  until they are looked at (`ImageFile::read_cold`); with the program above that was not measured again, so the figures are from before.
-  The next checkpoint takes those pages over into its file and closes the one before, all of them or none. None, where a copy has one
-  that is in no newer file (the original changed it since or was deleted, and it belongs to the copy point, which no session stores
-  again): then the old file stays open without a name until such pages were read or nobody needs them, and a later checkpoint takes the
-  rest. However many checkpoints follow, that is at most one such file for each session that was read back at the last start: one
-  descriptor, and its size on the disk, which counts on the key's share (`--key-stored-mib`), not on the session's own
-  (`--session-stored-mib`).
-  Eight calls with one copy each: 1.9 GiB while running, 9.6 GiB and 16 s at the next start. With 350 to 400 copies Linux killed the server
-  at every start that was tried: the data is intact, but can't be opened on that host, only on one with more memory. Until the repair: make
-  copies with few calls (`count`) and delete what isn't needed.
+* **A restart loses the sharing of copies.** Repaired on 2 January 2027 (issue #176, store `files`, #363): pages read at a start are shared by
+  their contents — one frame for each distinct page of a key, however many of its sessions and copy points name it, and compared byte by
+  byte before a page is shared; never between keys, as a page counts on one — so copies keep across the restart what they shared while running, with the usual copy-on-write when one of them writes.
+  Before, each file read gave its pages frames of their own. Since 31 December 2026 a session of the default store keeps its pages on the
+  disk until they are looked at (`ImageFile::read_cold`); a template file larger than `--image-in-memory-mib` still does, a smaller one is
+  read whole. A page that two sessions' files have is read from one of them; when that one is deleted or replaced, it is read from the
+  other, so the deleted file is gone at once. Pages of a template file that stay on the disk are not shared by their contents. The next checkpoint takes those pages over into its file and
+  closes the one before, all of them or none. None, where a copy has one that is in no newer file (the original changed it since or was
+  deleted, and it belongs to the copy point, which no session stores again): then the old file stays open without a name until such pages
+  were read or nobody needs them, and a later checkpoint takes the rest. However many checkpoints follow, that is at most one such file
+  for each session that was read back at the last start: one descriptor, and its size on the disk, which counts on the key's share
+  (`--key-stored-mib`), not on the session's own (`--session-stored-mib`).
+  The figures of the introduction above are from before the repair. Measured after it, with the scripted guest that keeps its files' pages
+  (`copies_across_a_restart_measures` in `crates/base-server/tests/server_store.rs`, one run each, 5 CPUs): 50 copies of one machine
+  with 4 MiB of files, 4352 KiB of live frames while running against 4356 KiB after the restart (213,660 KiB before the repair); 350
+  copies with 1 MiB, 1280 KiB against 1284 KiB (364,548 KiB before); the start took 1.4 s and 2.0 s against 1.3 s and 2.2 s before. With
+  real images the saving is the same mechanism but was not measured again (needs `SNOWGLOB_REAL_DATA`). The `tree` store has its own
+  reading path and is unchanged.
 * **More running guest processes in all machines together than the host allows confined processes, and everything gets slow.** Each needs a confined
   process of the host. Machines that rest keep theirs up to three quarters of what the host allows (the server says how many at its start: `at most N
   confined processes`, fewer with a low `ulimit -n`, `ulimit -u` or `pids.max` of the control group, such as `TasksMax` of
@@ -236,18 +268,6 @@ Found with idle Postgres servers of 1 GB each on 4 CPUs and 16 GB, store `tree` 
   at 200 machines, 520 ms at 250 and 6.4 s at 300, with 12.8 GiB free (one run each, 25 December). On 2 January that didn't show any more, on main before
   the repair either: 300 such machines on 4 CPUs of a 16-core host, commands to each in turn, 7 ms (p50) and 14 ms (p99) on both sides (one run each).
   Nothing is lost; commands and connections may run into their time limits. Count processes, not machines.
-
-## With `--multi`, the tenants' servers share the limit for threads of the service (2 January 2027, #330, open)
-
-Each tenant's server reads the limit for threads (`ulimit -u`, and the nearest `pids.max` of its control group, `TasksMax=4096` in
-packaging/snowglob.service) and keeps its confined processes below three quarters of all of it, as if it were alone. The front
-splits memory among the tenants (crates/base-sched/src/split.rs), but not threads. So the resting processes of two or three busy
-tenants together can still use up the service's threads, and then every new thread of the group fails, those of the other
-tenants' servers included, until the engine notices the refusal (it then allows no more than it has for up to a second, longer
-each time). Each confined process takes a thread for each CPU of a session and one more. Not measured with `--multi`; found by
-reading, in the review of #330. Until repaired: with `--multi`, give the service a `TasksMax` that is several times what one tenant
-needs, or give each tenant's machines fewer processes. What would close it: let the front give each tenant's server its part of
-the threads, as it does for memory.
 
 ## Tests with time limits of their own can fail with many jobs at once (26 December 2026, commit not recorded)
 

@@ -74,7 +74,7 @@ class Protocol(Case):
 
     def test_malformed_requests(self):
         for raw, want in [(b"nonsense\r\n\r\n", (400,)), (b"GET / HTTP/9.9\r\n\r\n", (400, 505)),
-                          (b"GET /healthz HTTP/1.1\r\nContent-Length: x\r\n\r\n", (400,)),
+                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: x\r\n\r\n", (400,)),
                           (head("GET", "/healthz", "X: " + "x" * 70_000), (400, 431)),
                           (head("POST", "/v1/sessions", "Transfer-Encoding: chunked") + b"zz\r\n", (400,))]:
             with self.subTest(raw[:30]):

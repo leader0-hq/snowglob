@@ -36,7 +36,7 @@ fn a_pool_has_no_more_threads_than_it_serves_at_once() {
             .map(|_| {
                 let mut c = TcpStream::connect(a).unwrap();
                 p.enter(Foreign::accept(&l).unwrap());
-                c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+                c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
                 c
             })
             .collect();

@@ -42,17 +42,17 @@ fn limit() -> Duration {
 /// Request samples from the crate's tests.
 const REQUESTS: &[&str] = &[
     "GET /a%20b?x=1 HTTP/1.1\r\nHost: x\r\n\r\n",
-    "POST /c HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc",
-    "PUT /d HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\n",
+    "POST /c HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+    "PUT /d HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\n\r\n",
     "GET /e HTTP/1.0\r\n\r\n",
-    "GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na",
-    "GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-    "GET /%zz HTTP/1.1\r\n\r\n",
-    "GET http://x/ HTTP/1.1\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na",
+    "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    "GET /%zz HTTP/1.1\r\nHost: x\r\n\r\n",
+    "GET http://x/ HTTP/1.1\r\nHost: x\r\n\r\n",
     "GET / HTTP/2.0\r\n\r\n",
-    "PUT /a HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello",
-    "HEAD /a HTTP/1.1\r\n\r\n",
-    "GET /a=b&c=d HTTP/1.1\r\nAuthorization: yes\r\n\r\n",
+    "PUT /a HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello",
+    "HEAD /a HTTP/1.1\r\nHost: x\r\n\r\n",
+    "GET /a=b&c=d HTTP/1.1\r\nHost: x\r\nAuthorization: yes\r\n\r\n",
     // Signing in, the one chunked request whose body `whole` reads.
     "POST /api/console/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
 ];

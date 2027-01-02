@@ -16,7 +16,7 @@ impl Api {
             Templates::DeleteDefault => fail(403, "the built-in template cannot be deleted"),
             Templates::Delete(n) => {
                 let name = n.to_string();
-                if self.on_clerk(move |h| h.delete_template(&name))? {
+                if self.on_clerk(move |h| h.delete_template(&name))?? {
                     Ok((200, obj! {"deleted" => n}))
                 } else {
                     fail(404, format!("no template named '{n}'"))
@@ -50,7 +50,13 @@ impl Api {
                     size: limits,
                 };
                 hub.build(ask).map_err(|e| (429, e.to_string()))?;
-                Ok((202, obj! {"template" => lock(&hub.templates)[name].json(name)}))
+                if snowglob_flake::switch("PK_TEMPLATE_GONE").is_ok() {
+                    lock(&hub.templates).remove(name);
+                }
+                match lock(&hub.templates).get(name) {
+                    Some(e) => Ok((202, obj! {"template" => e.json(name)})),
+                    None => fail(404, format!("no template named '{name}'")),
+                }
             }
             Templates::NotAllowed => fail(405, "method not allowed"),
         }

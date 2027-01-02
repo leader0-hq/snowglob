@@ -114,6 +114,21 @@ def one_way():
     with socket.socket() as l, socket.socket() as s:
         l.bind(("127.0.0.1", 0)); l.listen(); s.listen(); s.shutdown(socket.SHUT_RDWR); no = s.connect_ex(l.getsockname()) == errno.EINVAL
     return no
+def sockets(lines):
+    """Which socket each slot holds after these lines, as numbers that only a copy (`dup`) shares. One that a message may have put in
+    a slot (recv with a slot to keep it in) is a new one."""
+    at, n = {}, 0
+    for l in lines:
+        w = l.split(" -> ")[0].split()
+        w, ok = (w[1:] if w[0] == "bg" else w), " -> " in l and l.split(" -> ")[1].split(" |")[0].split()[:1] == ["0"]
+        if w[0] == "dup" and ok and w[1] in at: at[w[2]] = at[w[1]]
+        elif w[0] in ("sock", "accept") and (ok or l.startswith("bg ")) or w[0] == "recv" and len(w) > 5 and w[5] != "-1":
+            n += 1; at[w[1] if w[0] == "sock" else w[2] if w[0] == "accept" else w[5]] = n
+        elif w[0] == "pair" and ok: at[w[1]], at[w[2]], n = n + 1, n + 2, n + 2
+        elif w[0] == "close": at.pop(w[1], None)
+    return at
+
+
 def own_port(a, i):
     """Whether the connect of line i goes to the address of loopback and port that its socket is bound to: to itself, as a
     connect to its own name (address 10) does. seq.c's addresses 0 and 1 are 127.0.0.1 and 0.0.0.0, the port base + v % 3."""
@@ -160,7 +175,14 @@ def allowed(seq, a, b, i):
     # Linux lets a TCP socket connect to its own port and then talk to itself; that surprises more programs than it helps.
     if op == "connect" and "EINPROGRESS" in x and "EINPROGRESS" in y and not re.search(rf" {x.split()[1]}:201d", x) and re.search(rf" {x.split()[1]}:201d", y): return "self-connection"
     if op == "connect" and "ECONNABORTED" in x and "ECONNREFUSED" in y and (x.split()[2:4] == ["10", x.split()[1]] or own_port(a, i)): return "self-connection"
-    if any(l.startswith("bg connect") for l in a[:i + 1]) and re.search(r":4\b", x) and re.search(r":14\b", y): return "self-connection"
+    # A blocking one in the background to the socket's own name (`connect F 10 F`, or a copy of it) or its own port (`own_port`; the
+    # name of a slot that is not open is 127.0.0.1 and the first port, seq.c's `mkaddr`): Linux's is connected to itself (POLLOUT), ours
+    # refused (POLLOUT|POLLHUP), each at once. Only on that line, with the same answers, and only that socket's slots.
+    if (m := re.match(r"bg connect (\d) (\d+) (\d+) ", x)) and x.split(" |")[0] == y.split(" |")[0]:
+        at = sockets(a[:i]); p, q = (dict(t.split(":") for t in l.split(" |")[-1].split()) for l in (x, y))
+        d, me = {k for k in p if p[k] != q[k]}, at.get(m[1])
+        to_me = own_port(a[:i] + [x[3:]], i) or m[2] == "10" and (at.get(m[3]) == me if m[3] in p else own_port(a[:i] + [f"connect {m[1]} 0 0"], i))
+        if me is not None and to_me and p.keys() == q.keys() and d and all(at.get(k) == me and (p[k], q[k]) == ("4", "14") for k in d): return "self-connection"
     if op == "connect" and " -> 0 |" in x and "ECONNREFUSED" in y and re.search(rf" {x.split()[1]}:(4|2005)\b", x) and re.search(rf" {x.split()[1]}:14", y): return "self-connection"
     # A host whose kernel was changed to refuse what Linux allows (`one_way`): it can't be the reference there.
     if y.split(" |")[0].split()[-1] != "EINVAL" and " -> EINVAL" in x and op in ("connect", "listen") and any(l.startswith({"connect": "listen", "listen": "connect"}[op]) for l in a[:i]) and one_way(): return "this host's kernel"

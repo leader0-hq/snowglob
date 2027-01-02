@@ -850,8 +850,15 @@ impl Cell {
         self.line.store(pause::IN, Release);
     }
     fn to_come(&self, hub: &Hub, kib: u64, bound: u64) {
+        let _g = lock(&hub.pause.coming);
         for (mine, all, n) in [(&self.ahead, &hub.pause.ahead, kib), (&self.owes, &hub.pause.owed, bound)] {
-            all.fetch_add(n.wrapping_sub(mine.swap(n, Relaxed)), Relaxed);
+            let old = mine.swap(n, Relaxed);
+            if n > 0 && snowglob_flake::switch("PK_TO_COME_WAIT").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = all.fetch_update(Relaxed, Relaxed, |all| {
+                Some(if n >= old { all.saturating_add(n - old) } else { all.saturating_sub(old - n) })
+            });
         }
     }
     pub fn out(&self) -> bool {
@@ -2270,8 +2277,12 @@ impl Core {
         let u = self.s.vm.usage();
         if !keep {
             // Detach the machine now, free it after the reply.
-            self.deleted = true;
-            hub.ram_kib.fetch_sub(cell.ram_kib.swap(0, Relaxed), Relaxed);
+            if snowglob_flake::switch("PK_FINISHKEEPS").is_ok() {
+                self.deleted = true;
+                hub.ram_kib.fetch_sub(cell.ram_kib.swap(0, Relaxed), Relaxed);
+            } else {
+                self.end(hub, cell);
+            }
             garbage.push(std::mem::replace(&mut self.s, State::new(Box::new(Nothing), String::new(), Arc::default(), None)));
         }
         if let Some(w) = hub.keep().filter(|_| lsn > 0) {
@@ -2497,7 +2508,9 @@ impl Core {
                 Event::Accepted { .. } | Event::Sync => {}
             }
         }
-        if services {
+        // `finish` may have ended an ephemeral machine in the middle of these events, and its ports are closed: one that it opened after
+        // that would be bound for good. The control of a test (PK_LATELISTEN): it is bound all the same.
+        if services && (!self.deleted || snowglob_flake::switch("PK_LATELISTEN").is_ok()) {
             self.sync_services(hub, cell);
         }
     }
@@ -2524,7 +2537,7 @@ impl Core {
         let gone: Vec<u16> = self.bound.keys().filter(|p| !self.s.svcs.contains_key(p)).copied().collect();
         for p in gone {
             self.bound.remove(&p);
-            hub.net.unbind(cell.sid, p);
+            hub.net.unbind(cell, p);
         }
         self.unbound.retain(|p| self.s.svcs.contains_key(p));
         for &p in self.s.svcs.keys() {
@@ -2897,6 +2910,42 @@ mod tests {
             _ => panic!("no answer"),
         }
     }
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn coming_counters_never_wrap_during_concurrent_updates() {
+        if snowglob_flake::switch("PK_TO_COME_WAIT").is_err() {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "session::tests::coming_counters_never_wrap_during_concurrent_updates", "--nocapture", "--test-threads=1"]);
+            let o = c.env("PK_TO_COME_WAIT", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{said}");
+            return;
+        }
+        for owed in [false, true] {
+            use crate::vm::{fake::Fake, Slot};
+            let none = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 9, max_keys: 0 };
+            let auth = crate::auth::Auth::open(None, "local", none).unwrap();
+            let hub = Hub::open(Default::default(), auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
+            unsafe { hub.add_template(Template::from_vm("default", Box::new(Fake::default()), vec![], "/")) }.unwrap();
+            let t = hub.template("default").map_err(|e| e.1).unwrap();
+            let cell = hub.create(Some("count"), &t, &[], Limits::default(), None, false, "owner").map_err(|e| e.1).unwrap().0;
+            let (kib, bound) = if owed { (0, 100) } else { (100, 0) };
+            let (mine, all) = if owed { (&cell.owes, &hub.pause.owed) } else { (&cell.ahead, &hub.pause.ahead) };
+            let (h, c) = (hub.clone(), cell.clone());
+            let first = std::thread::spawn(move || c.to_come(&h, kib, bound));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while mine.load(Relaxed) != 100 && Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
+            assert_eq!(mine.load(Relaxed), 100, "the first update did not reach the swap");
+            cell.to_come(&hub, 0, 0);
+            let seen = all.load(Relaxed);
+            first.join().unwrap();
+            assert_eq!(seen, 0, "owed={owed}: a counter wrapped below zero");
+            assert_eq!(all.load(Relaxed), 0, "owed={owed}: the final count is wrong");
+        }
+    }
+
     fn rpc_fg(room: usize) -> Fg {
         let op = Op {
             kind: OpKind::Rpc { code: None, payload: None, env: vec![] },

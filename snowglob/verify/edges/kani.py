@@ -24,13 +24,14 @@ from pathlib import Path
 
 SNOWGLOB = Path(__file__).resolve().parent.parent.parent
 VERSION = "0.69.0"
+Z3_VERSION = "4.16.0"
 LIMIT = 1200  # seconds for one crate; a harness that needs more must be split
 # Measured peak RSS on 4 CPUs / 15 GiB RAM: cbmc on mote-cpu registers_are_written_inside peaked at 1511 MiB (ps RSS);
 # snowglob-fs (all) 587 MiB, snowglob-net 558 MiB, mote-cpu registers_are_read_inside 455 MiB, snowglob-store 273 MiB.
 MEM_PER_JOB_MIB = 2048
 RESERVE_MIB = 2048
 CACHE_VERSION = "kani-cache-v1"
-CRATES = {"snowglob-flurry": [], "snowglob-net": [], "snowglob-storage": [], "snowglob-seal": []}
+CRATES = {"snowglob-flurry": [], "snowglob-net": [], "snowglob-storage": [], "snowglob-seal": [], "snowglob-crystal": ["--solver", "z3"]}
 CPU, PROCS, PLACE, CALLS, NET = "flurry/src/native.rs", "flurry/src/procs.rs", "flurry/src/place.rs", "seal/src/calls.rs", "net/src/proto.rs"
 GUEST, RANGES = "flurry/src/guest.rs", "seal/src/guest.rs"
 WPLACE = "seal/src/place.rs"
@@ -38,6 +39,12 @@ UTIL, FS = "flurry/src/util.rs", "seal/src/varint.rs"
 VALID = "storage/src/valid.rs"
 FAULTS = [
     # name, file, code, what stands there instead, proof that must notice
+    ("a filter shift without the modulo", "crystal/src/filter.rs", "0x64 | 0x6c => s.a = s.a.wrapping_shl(v),", "0x64 | 0x6c => s.a = s.a.checked_shl(v).unwrap_or(0),", "filter_alu_lsh"),
+    ("a filter conditional jump one instruction too far", "crystal/src/filter.rs", "*at += if yes { jt } else { jf };", "*at += if yes { jt + 1 } else { jf + 1 };", "filter_jump_eq"),
+    ("a filter unconditional jump one instruction too far", "crystal/src/filter.rs", "0x05 => s.at += k as usize,", "0x05 => s.at += k as usize + 1,", "filter_jump_always"),
+    ("a filter conditional jump allowed one instruction too far", "crystal/src/filter.rs", "jt < left && jf < left", "jt <= left && jf <= left", "filter_load_checks_jumps"),
+    ("a filter unconditional jump allowed one instruction too far", "crystal/src/filter.rs", "0x05 => (k as usize) < left,", "0x05 => (k as usize) <= left,", "filter_jump_always"),
+    ("a filter load that counts one instruction too many behind a jump", "crystal/src/filter.rs", "let left = n - at - 1;", "let left = n - at;", "filter_load_checks_jumps"),
     ("the old check of the frame, which comes out small again", CPU, "fp <= self.ctl.len() - len &&", "fp.wrapping_add(len) <= self.ctl.len() &&", "a_frame_lies_inside"),
     ("a frame without alignment", CPU, " || !uc.is_multiple_of(8) {", " {", "a_frame_lies_inside"),
     ("registers without alignment", CPU, " && fp.is_multiple_of(64)).then_some", ").then_some", "a_frame_lies_inside"),
@@ -454,7 +461,7 @@ def prove(crates, jobs, cache_dir, kani_ver):
         entry["secs"] = time.monotonic() - t0
 
     if pending:
-        weight = {"snowglob-flurry": 0, "snowglob-seal": 1, "snowglob-net": 2, "snowglob-storage": 3}
+        weight = {"snowglob-flurry": 0, "snowglob-seal": 1, "snowglob-net": 2, "snowglob-storage": 3, "snowglob-crystal": 4}
         ordered = sorted(pending, key=lambda e: weight.get(e["crate"], 9))
         if jobs <= 1 or len(ordered) == 1:
             for entry in ordered:
@@ -534,7 +541,7 @@ def plant(word, jobs, cache_dir, kani_ver):
             next_print[0] += 1
 
     if misses:
-        weight = {"snowglob-flurry": 0, "snowglob-net": 1, "snowglob-storage": 2, "snowglob-seal": 3}
+        weight = {"snowglob-flurry": 0, "snowglob-net": 1, "snowglob-storage": 2, "snowglob-seal": 3, "snowglob-crystal": 4}
         misses.sort(key=lambda t: (weight.get(t[2], 9), t[0]))
         lock = threading.Lock()
         cursor = [0]
@@ -597,13 +604,25 @@ def main():
     if not re.search(rf"\b{re.escape(VERSION)}\b", v):
         print(f"skipped: this needs cargo kani {VERSION}, here is {v}")
         return 77
+    selected = a.crate or list(CRATES)
+    if a.plant is not None:
+        selected = list({"snowglob-" + f[1].split("/")[0] for f in FAULTS if a.plant in f[0]})
+    z3 = shutil.which("z3") and subprocess.run(["z3", "--version"], capture_output=True, text=True).stdout.strip()
+    if "snowglob-crystal" in selected:
+        if not z3:
+            print("skipped: `z3` is not installed")
+            return 77
+        if not re.search(rf"\b{re.escape(Z3_VERSION)}\b", z3):
+            print(f"skipped: crystal's proofs need z3 {Z3_VERSION}, here is {z3}")
+            return 77
+    cache_v = v + (f" z3 {z3}" if z3 else "")
     os.environ["CARGO_TERM_COLOR"] = "never"
     jobs = job_limit(max(1, a.jobs))
     cache_dir = None if a.no_cache else Path(a.cache_dir)
     try:
         if a.plant is not None:
-            return bool(plant(a.plant, jobs, cache_dir, v))
-        return bool(prove(a.crate or list(CRATES), jobs, cache_dir, v))
+            return bool(plant(a.plant, jobs, cache_dir, cache_v))
+        return bool(prove(selected, jobs, cache_dir, cache_v))
     finally:
         _kill_active()
 

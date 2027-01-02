@@ -24,7 +24,7 @@ use crate::image::Pages;
 use crate::keep::{Files, Holdings, Keep};
 use crate::outbound::Access;
 use crate::parts::{self, Parts};
-use crate::room::{count_on, Whose};
+use crate::room::{count_on, Seen, Whose};
 use crate::session::{rec, Cell, Core, Limits};
 use crate::share::{Share, PAGE};
 use crate::tmpl::{refuse_older, template_file, Template};
@@ -400,7 +400,9 @@ impl Stored {
             for (id, s) in forks {
                 // SAFETY: the hub's factory is unused and every template in `by_id` has a private machine with no guest CPUs; decoded machines have not run.
                 let read = || {
-                    load(&s).map(|(m, mut p, ..)| unsafe { Template::decode(&*hub.kind, m.get(1..)?, &mut p, by_id, &|k| hub.number(k)) })
+                    load(&s).map(|(m, mut p, ..)| unsafe {
+                        Template::decode(&*hub.kind, m.get(1..)?, &mut p, by_id, &|k| hub.number(k), &Seen::default())
+                    })
                 };
                 match catch_unwind(AssertUnwindSafe(read)) {
                     Ok(Ok(Some(Ok(mut t)))) => {

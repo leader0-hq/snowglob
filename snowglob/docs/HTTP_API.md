@@ -377,14 +377,14 @@ A key **may manage** its tenant, or not. One that may signs in here, sees the te
 | `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}`. Only for a key that may manage |
 | `POST keys` | `{label, manage?}` | `{api_key, key_id}`; the key is shown once. It may manage only with `"manage": true`. Admin token only, else 403: a key that was lost must end when it is revoked |
 | `DELETE keys/:id` | | `{ok}`. Admin token only, else 403 |
-| `GET usage` | | `{usage:{requests_total, errors_total, rate_limited_total, active_keys, avg_summon_us, avg_exec_us, avg_wal_us, avg_summon_ns, undeleted}}`. `undeleted` counts deleted sessions of which a file is still there because the disk refuses to delete it; the server goes on trying, and they don't come back; with the native engine also `places_unwiped`, places for guest processes whose memory the host would not give back yet: above 0 for long, it is short of memory |
-| `GET sessions`, `DELETE sessions/:id` | | as `/v1` |
+| `GET usage` | | `{usage:{requests_total, errors_total, rate_limited_total, active_keys, avg_summon_us, avg_exec_us, avg_wal_us, avg_summon_ns, undeleted}}`. `undeleted` counts deleted sessions of which a file is still there because the disk refuses to delete it; the server goes on trying, and they don't come back; with the native engine also `places_unwiped`, places for guest processes whose memory the host would not give back yet: above 0 for long, it is short of memory. Only for a key that may manage |
+| `GET sessions`, `DELETE sessions/:id` | | as `/v1`. Only for a key that may manage |
 | `GET templates`, `POST templates`, `DELETE templates/:name` | | as `/v1` |
 | `GET demo-token` (no auth, only with `--demo`) | | `{token, expires_at_unix, api_base:""}`; 404 when off. See below |
-| `POST playground` | `{code, session_id?}` | `{session_id, backend_id, output, exit_code, summon_us, exec_us, wal_sync_us, summon_ns}`, `backend_id` a number made of the host's name, not the name; without `session_id` the machine is thrown away afterwards, with one it is a session of the key that asks, made like any other if there is none (same limits, same 409 and 507) |
-| `POST burst` | `{count}` | `{count, failed, wall_us, samples_us:[..], samples_ns:[..], done_us:[..], hosts:{"<name>":count}, summon_us:{p50,p95,p99,max}, summon_ns:{p50,p95,p99,max}}` |
+| `POST playground` | `{code, session_id?}` | `{session_id, backend_id, output, exit_code, summon_us, exec_us, wal_sync_us, summon_ns}`, `backend_id` a number made of the host's name, not the name; without `session_id` the machine is thrown away afterwards, with one it is a session of the key that asks, made like any other if there is none (same limits, same 409 and 507). Only for a key that may manage |
+| `POST burst` | `{count}` | `{count, failed, wall_us, samples_us:[..], samples_ns:[..], done_us:[..], hosts:{"<name>":count}, summon_us:{p50,p95,p99,max}, summon_ns:{p50,p95,p99,max}}`. Only for a key that may manage |
 | `GET comparison` (no auth) | | `{measured_at, host, method, rows:[{id, name, cold_p50_us, cold_p95_us, warm_p50_us, idle_bytes, sample_count}]}`; only what `snowglob bench --save` measured on this machine, unmeasured fields are null |
-| `GET stats` | | `{boots_per_sec, capacity_per_sec, boots_total, sessions, machines_asleep, machines_running, live_frames_kib, processes_kib, memory_left_kib, workers, burst:{max_count, cooldown_s}}` |
+| `GET stats` | | `{boots_per_sec, capacity_per_sec, boots_total, sessions, machines_asleep, machines_running, live_frames_kib, processes_kib, memory_left_kib, workers, burst:{max_count, cooldown_s}}`. Only for a key that may manage |
 
 `burst` clones the default template `count` times; each clone runs a one-line program to completion and its
 output is checked. `samples` hold each machine's summon latency, `done_us` the time from the start of the
