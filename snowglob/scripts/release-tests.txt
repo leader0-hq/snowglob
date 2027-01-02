@@ -78,6 +78,7 @@ abi tests/abi.rs clone3_attacks
 abi tests/abi.rs clone3_threads_and_namespaces
 abi tests/abi.rs clones_run_their_own_code
 abi tests/abi.rs code_pages_across_workers
+abi tests/abi.rs connect_over_closed
 abi tests/abi.rs corrupt_input_is_rejected_or_harmless
 abi tests/abi.rs creds_random
 abi tests/abi.rs delta_encoding_and_forks
@@ -125,6 +126,7 @@ abi tests/abi.rs leftovers
 abi tests/abi.rs leftovers2
 abi tests/abi.rs list_access
 abi tests/abi.rs listen_then_connect
+abi tests/abi.rs listener_shutdown_wakes
 abi tests/abi.rs maps_are_shown_to_who_may_look
 abi tests/abi.rs maps_text
 abi tests/abi.rs mqattack2
@@ -380,6 +382,7 @@ real tests/real.rs a_disk_that_fills_up_costs_no_machine
 real tests/real.rs a_failing_host_costs_no_machine
 real tests/real.rs a_fork_runs_beside_its_parent_and_survives_it
 real tests/real.rs a_guest_reaches_what_the_rules_allow_and_nothing_else
+real tests/real.rs a_machine_knows_its_own_name
 real tests/real.rs a_machine_that_attacks_the_account_hurts_nobody
 real tests/real.rs a_mapping_that_syncs_itself_is_refused
 real tests/real.rs a_page_that_comes_back_wrong_is_never_used
@@ -850,6 +853,11 @@ snowglob_crystal src/lib.rs openssl::tests::programs_that_take_turns_do_not_have
 snowglob_crystal src/lib.rs pipe::tests::a_stored_pipe_that_we_cannot_have_made_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::a_mark_no_memfd_has_is_refused
 snowglob_crystal src/lib.rs state::memfd_own::the_mark_of_a_memfd_is_stored
+snowglob_crystal src/lib.rs vfs::tests::a_full_disk_leaves_etc_hosts_whole
+snowglob_crystal src/lib.rs vfs::tests::a_link_at_etc_hosts_leads_our_line_nowhere
+snowglob_crystal src/lib.rs vfs::tests::etc_hosts_keeps_its_owner_and_mode
+snowglob_crystal src/lib.rs vfs::tests::the_machines_name_is_in_etc_hosts
+snowglob_crystal src/lib.rs vfs::tests::what_is_no_list_of_hosts_is_left_alone
 snowglob_dome src/lib.rs broker::tests::a_confined_broker_has_no_capability_and_no_raw_socket
 snowglob_dome src/lib.rs broker::tests::a_pair_is_one_of_unix_streams
 snowglob_dome src/lib.rs broker::tests::files

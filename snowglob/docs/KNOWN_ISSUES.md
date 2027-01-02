@@ -102,6 +102,19 @@ since #332: while a blocking connect waits, the socket polls as Linux's in SYN_S
 Reproduce: `crates/crystal/tests/guest/tcp_connect_full.c` (`tcp_connect_full` in `tests/abi.rs`) compares each way the wait ends with
 Linux, giving Linux's SYNs time; sequences #374 and #375 of `tests/native/sockets/seqs` were recorded on Linux.
 
+## A TCP connect that resets an old connection's far end is decided at once (2 January 2027, issue #366, open in part)
+
+Where one end of a TCP connection is closed and the other is still open, a connect from the closed end's address to the other one resets
+that one, as on Linux; until #366 it was refused with `EADDRNOTAVAIL`. What differs:
+
+* Linux stays in SYN_SENT (`poll` says nothing) until it sends its SYN again after some milliseconds, and then connects or is refused.
+  snowglob does so at once. `seq.py` allows that ("SYN sent again") where the reset shows alike on both sides.
+* Directly after the close, until the other side has acknowledged the end (some milliseconds), Linux still says `EADDRNOTAVAIL`.
+  snowglob has no such moment. `seq.py` allows that ("close not acknowledged yet") only where snowglob resets the other end and
+  that one's partner was closed, not only shut down.
+
+Reproduce: `crates/crystal/tests/guest/connect_over_closed.c` (`connect_over_closed` in `tests/abi.rs`) gives Linux time for both.
+
 ## A thread can't leave a namespace alone (31 December 2026, open)
 
 A thread of several can unshare `CLONE_FS` and `CLONE_FILES`. `unshare` of a namespace or of `CLONE_SYSVSEM` in a process with several

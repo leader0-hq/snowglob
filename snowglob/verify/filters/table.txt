@@ -2,7 +2,7 @@
 # exactly what the host does with the filters of that thread, read back from the host.
 #
 #   role NAME: PROCESS THREADS...    whose filters these are; `open` instead of rules: there is no filter, and why that is so
-#   holds PROCESS: N=NAME... *=NAME  exactly these descriptors, and any number of the last kind. This is looked at in the captured processes, it is no proof
+#   holds PROCESS: N=NAME... *=NAME  each of its threads (stub-lane, stub-helper: those of a stub) has exactly these descriptors, and any number of the last kind. This is looked at in the captured processes, it is no proof
 #   elsewhere THREADS...: REASON      names in our code of threads that `snowglob serve` never has
 #   as ROLE                           the rules of that role, which stands above, and nothing else
 #   otherwise RESULT                 every call that no line names or whose lines do not fit; and every call of another architecture
@@ -57,9 +57,10 @@ let PR_GET_SECUREBITS = 27
 # Clocks from here on belong to a process or a thread, whose number is in them.
 let CLOCKS = 16
 let PRIO_PROCESS = 0
-# How the zygote starts a process (SIGCHLD, CLONE_PIDFD) and that its second thread (the VM, FS, FILES, SIGHAND, THREAD and SYSVSEM of it shared).
+# How the zygote starts a process (SIGCHLD, CLONE_PIDFD) and that its second thread (the VM, FS, SIGHAND, THREAD and SYSVSEM of it shared,
+# and not its descriptors: each thread has a table of its own).
 let PROCESS = 0x1011
-let THREAD = 0x50f00
+let THREAD = 0x50b00
 let SIGKILL = 9
 let F_SETSIG = 10
 let F_SETOWN_EX = 15
@@ -77,9 +78,11 @@ let LIMIT = 0x700000000000
 
 # ---- The confined process that runs the guest's code -------------------------------------------------------------------------
 
-# The memory of the guests of this one tenant; nothing else of the host is within reach of a call that names a descriptor. And for each
-# thread the end of a pipe: our kernel writes to the other end, and the host interrupts that lane or ends this process. No call here takes it.
-holds stub: 3=frames *=pipe
+# Each thread has a table of its own. A lane has nothing but ends of pipes: our kernel writes to the other end, and the host interrupts that
+# lane or ends this process. No call here takes it. The pipe that ends the process is in every thread's table (prove.py looks): our kernel
+# takes its closing for the end of all of them. Only the helper has the memory of the guests of this one tenant, and nothing else of the host.
+holds stub-lane: *=pipe
+holds stub-helper: 3=frames *=pipe
 # And the process that it started last.
 holds stub-parent: 3=frames 4=ctl 5=cmd 6=socket *=pidfd
 
@@ -117,7 +120,7 @@ allow: seccomp if low(a0) == SECCOMP_SET_MODE_FILTER
 
 # ---- A server: our kernel, one per tenant ------------------------------------------------------------------------------------
 
-role server: server snowglob exe nurse bind clerk net-out net-in wal ckpt store store-notes forks load build janitor http-start accept socket-accept socket-start room pause keys
+role server: server snowglob exe nurse bind clerk net-out net-in wal ckpt store store-notes forks load build janitor http-start accept socket-accept socket-start room pause keys tell
 otherwise kill
 # Bytes on descriptors, and waiting for them.
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
@@ -235,7 +238,7 @@ as server
 
 # ---- The front of `serve --multi`: finds out whose a connection is and hands it to that tenant's server ----------------------------
 
-role front: front snowglob starter http-start accept
+role front: front snowglob starter split http-start accept
 otherwise kill
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
 allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek

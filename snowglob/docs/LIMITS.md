@@ -20,6 +20,10 @@ that is not here, please tell us: that is what the beta is for.
 that may do almost nothing (seccomp, Landlock) and is served by a kernel of our own. That stops mistakes and curious programs. But a
 single fault in the host's kernel, or one of ours, may let a hostile program out, and nobody outside has reviewed it.
 
+**Neither `--multi` nor `--demo` changes that.** `--multi` separates teams who trust each other's code, and `--demo` is for visitors whose code you trust.
+Customers who don't know each other get a host or a virtual machine of their own each. `serve --demo` warns at the start when `--listen`, `--proxy` or
+`--public-url` says that others than this host reach it. A proxy or tunnel that none of them names isn't seen, and then there is no warning.
+
 ## Network
 
 * **Off until you allow it** ([how](INSTALL.md#machines-that-may-reach-the-internet)). Without it `pip install`, `git clone` and calls to an API fail, some only after a long wait: `pip` gives up after about 45 s.
@@ -31,6 +35,11 @@ single fault in the host's kernel, or one of ours, may let a hostile program out
 * **A server outside that reads slowly stops the whole machine**, once 4 MiB of a connection wait, or 8 MiB of all connections of the machine.
 * Copies, and a machine that goes back, lose their connections to outside; the server there sees a reset. The original keeps them.
 * From outside you reach the ports that programs in a machine listen on (TCP only). Within a machine localhost works. Machines don't reach each other.
+* A machine is called `snowglob`, and `/etc/hosts` leads that name to 127.0.0.1, as Docker does for a container's name. The line is added to what the image
+  has in the file, unless that names the machine already, is above 4 MiB or is a directory. A link there gives its place to a file. This is done when a template is built:
+  templates and sessions stored by a version before 2 January 2027 keep their file, and there a program with musl waits 5 s for the name. That is so for
+  `default`, too, which is built once per data directory. For new sessions make a template of another name, or one that is there again with `force_rebuild`
+  ([HTTP_API.md](HTTP_API.md)); in a session that is there, run `echo "127.0.0.1 snowglob" >> /etc/hosts`.
 * `ping` does not work, not even to localhost.
 
 ## Speed

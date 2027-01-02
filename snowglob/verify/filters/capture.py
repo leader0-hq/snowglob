@@ -169,10 +169,10 @@ def kind(pid, parent, exe, args):
     return "starter" if "--multi" in read(f"/proc/{parent}/cmdline").split("\0") else "front"
 
 
-def holds(pid):
-    """Its descriptors: the name of the file, and which file it is."""
+def holds(t):
+    """The descriptors of thread `t`: the name of the file, and which file it is. Threads may have tables of their own, as a worker's do."""
     out = {}
-    for x in Path(f"/proc/{pid}/fd").iterdir():
+    for x in Path(f"/proc/{t}/fd").iterdir():
         name = os.readlink(x)
         out[int(x.name)] = ["pidfd" if "pidfd" in name else re.sub(r"^/memfd:(\w+).*|:\[.*", r"\1", name) if "memfd" in name else name.split(":")[0], os.stat(x).st_ino]
     return out
@@ -190,7 +190,7 @@ def run(multi):
     (w / "rules.json").write_text(json.dumps({"allow": [{"host": "example.com"}]}))
     env = {"PATH": os.environ["PATH"], "HOME": str(w)}
     # Without `--multi` there are no tenants.
-    add = subprocess.run([snowglob, "keys", "add", "x", "--data", str(data), *(["--tenant", "one"] if multi else [])], env=env, capture_output=True, text=True, check=True).stdout
+    add = subprocess.run([snowglob, "keys", "manager", "x", "--data", str(data), *(["--tenant", "one"] if multi else [])], env=env, capture_output=True, text=True, check=True).stdout
     key = re.search(r"(?:sg|mote)_\w+|[\w-]{24,}", add)[0]
     registry = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
     registry.daemon_threads, registry.asked, registry.over = True, threading.Event(), threading.Event()
@@ -238,7 +238,6 @@ def run(multi):
             parent = int(re.search(r"^PPid:\s*(\d+)", read(f"/proc/{pid}/status"), re.M)[1])
             what = kind(pid, parent, exe, cmd)
             at = places(pid) if what == "stub" else {}
-            has = holds(pid) if what.startswith("stub") else {}
             for t in sorted(int(x.name) for x in Path(f"/proc/{pid}/task").iterdir()):
                 seen = look(pid, t)
                 if seen is None:
@@ -246,6 +245,7 @@ def run(multi):
                     print(f"gone while we looked: thread {t} of {what} {pid}", file=sys.stderr)
                     continue
                 comm, f = seen
+                has = holds(t) if what.startswith("stub") else {}
                 # A helper is started through a descriptor, whose number is its name then.
                 comm = "exe" if what == "image-helper" and comm.isdigit() else comm
                 got.append({"pid": pid, "tid": t, "parent": parent, "process": what, "places": at, "holds": has, "thread": comm, "filters": f})

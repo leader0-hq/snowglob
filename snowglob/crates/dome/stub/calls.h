@@ -12,8 +12,9 @@ asm("helper:\n mov $" STR(CMD_VA) ",%rbx\n"
     "4: mov $-1,%eax\n syscall\n ud2\n");                 // the filter ends the process for this
 
 static __attribute__((noreturn)) void helper_main(int slot){
-  int b=bell(1/*F_OWNER_PID*/,sc(__NR_getpid,0,0,0,0),SIGKILL),l=listener(NR_HELP,NR_FAIL);if(l<0)give_up();
-  sendfds(1,l,b);
+  int l=listener(NR_HELP,NR_FAIL);if(l<0)give_up();
+  // Only this thread keeps the frames (fd 3). The link is of no use any more.
+  sendfds(1,l,the_end);sc(__NR_close,6,0,0,0);
   // Three calls that change mappings, only below VA_LIMIT, where our code begins; mmap only of frames (fd 3), shared, at a
   // fixed place. Anything else ends the process before it runs. `src/native.rs` makes these calls and has a test for each line.
   #define ARG(i,high) BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[i])+4*(high))

@@ -96,7 +96,47 @@ SELF_CASES = [
      "connect 1 10 0 -> 0 | 0:1 1:4", "sock 3 2 1 1 -> 0 | 0:1 1:4 3:14"], "bg connect 3 10 0 -> waits | 0:1 1:4 3:0",
      "bg connect 3 10 0 -> waits | 0:1 1:4 3:14", None),
 ]
-CASES = [(w, FULL, n, m, want) for w, n, m, want in FULL_CASES] + [(w, before, [n], [m], want) for w, before, n, m, want in SELF_CASES]
+# The former listener 0 calls its old client 1, whose partner is closed (#366): the SYN resets 1, and is sent again some milliseconds later.
+# One that doesn't wait and is refused here at once (EINPROGRESS, 201d) is excused before that, as a "self-connection", whomever it calls.
+OLD = ["sock 0 2 1 1 -> 0 | 0:14", "sock 1 2 1 0 -> 0 | 0:0 1:14", "sock 3 2 1 0 -> 0 | 0:14 1:2005 3:0"]
+# The same with the accepted end 2 in sight: closed just now, or only shut down, which leaves it in Linux's way for good.
+ACCEPTED = OLD[:-1] + ["accept 0 2 1 -> 0 127.0.0.1:e0 | 0:14 1:4 2:4", "sock 3 2 1 0 -> 0 | 0:14 1:4 2:4 3:0"]
+ENDED = ACCEPTED + ["close 2 -> 0 | 0:14 1:2005 3:0"]
+SHUT = ACCEPTED + ["shutdown 2 1 -> 0 | 0:14 1:2005 2:4 3:0"]
+REFUSED, RESET = "connect 0 10 1 -> EADDRNOTAVAIL | 0:14 1:2005", "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d"
+SYN_CASES = [
+    ("refused at once", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0",
+     "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d 3:0", "SYN sent again"),
+    ("connected at once", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0", "connect 0 10 1 -> 0 | 0:4 1:201d 3:1", "SYN sent again"),
+    ("in the background", OLD, "bg connect 0 10 1 -> waits | 0:0 1:201d 3:0", "bg connect 0 10 1 -> at once | 0:14 1:201d 3:0",
+     "SYN sent again"),
+    ("directly after the close", ENDED,
+     "connect 0 10 1 -> EADDRNOTAVAIL | 0:14 1:2005 3:0", "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d 3:0", "close not acknowledged yet"),
+    ("the same, and nothing was closed", OLD, "connect 0 10 1 -> EADDRNOTAVAIL | 0:14 1:2005 3:0",
+     "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d 3:0", None),
+    ("the same, and nothing is reset here", ENDED,
+     "connect 0 10 1 -> EADDRNOTAVAIL | 0:14 1:2005 3:0", "connect 0 10 1 -> ECONNREFUSED | 0:14 1:2005 3:0", None),
+    ("the near end is only shut down", SHUT, REFUSED + " 2:4 3:0", RESET + " 2:4 3:0", None),
+    ("shut down, and another socket closed", SHUT + ["close 3 -> 0 | 0:14 1:2005 2:4"], REFUSED + " 2:4", RESET + " 2:4", None),
+    ("shut down, and one of its two copies closed", SHUT + ["dup 2 5 -> 0 | 0:14 1:2005 2:4 3:0 5:4", "close 2 -> 0 | 0:14 1:2005 3:0 5:4"],
+     REFUSED + " 3:0 5:4", RESET + " 3:0 5:4", None),
+    ("shut down, and its slot named for a descriptor that didn't come",
+     ACCEPTED[:-1] + ["dup 2 5 -> 0 | 0:14 1:4 2:4 5:4", "close 2 -> 0 | 0:14 1:4 5:4", "shutdown 5 1 -> 0 | 0:14 1:2005 5:4",
+                      "recv 5 3 100 0 5 -> EAGAIN | 0:14 1:2005 5:4"], REFUSED + " 5:4", RESET + " 5:4", None),
+    ("shut down, then closed", SHUT + ["close 2 -> 0 | 0:14 1:2005 3:0"], REFUSED + " 3:0", RESET + " 3:0", "close not acknowledged yet"),
+    ("another socket took the near end's number", ACCEPTED + ["sock 2 2 1 0 -> 0 | 0:14 1:2005 2:14 3:0"], REFUSED + " 2:14 3:0",
+     RESET + " 2:14 3:0", "close not acknowledged yet"),
+    ("not let out at all (#366)", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0", "connect 0 10 1 -> EADDRNOTAVAIL | 0:14 1:2005 3:0",
+     None),
+    ("the old end is not reset here", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0",
+     "connect 0 10 1 -> ECONNREFUSED | 0:14 1:2005 3:0", None),
+    ("nothing was reset", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:2005 3:0", "connect 0 10 1 -> ECONNREFUSED | 0:14 1:2005 3:0", None),
+    ("it was reset before", OLD + ["inq 1 -> 0 0 | 0:14 1:201d 3:0"], "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0",
+     "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d 3:0", None),
+    ("a listener hears of a connect that was refused", OLD, "connect 0 10 1 -> EINPROGRESS | 0:0 1:201d 3:0",
+     "connect 0 10 1 -> ECONNREFUSED | 0:14 1:201d 3:1", None),
+]
+CASES = [(w, FULL, n, m, want) for w, n, m, want in FULL_CASES] + [(w, before, [n], [m], want) for w, before, n, m, want in SELF_CASES + SYN_CASES]
 
 
 def full_listener(seq_, a, b, i):
@@ -115,6 +155,20 @@ def self_connection(seq_, a, b, i):
     return real(seq_, a, b, i)
 
 
+def sent_again(seq_, a, b, i):
+    """An excuse for #366 that would have hidden the fault itself: whatever snowglob says where Linux's connect is under way."""
+    if a[i].startswith("connect") and "EINPROGRESS | " in a[i] and " 0:0 " in a[i]:
+        return "SYN sent again"
+    return real(seq_, a, b, i)
+
+
+def any_end(seq_, a, b, i):
+    """"close not acknowledged yet" after any close or shutdown of any socket, as it was first."""
+    if a[i].startswith("connect") and "EADDRNOTAVAIL" in a[i] and ":201d" in b[i] and any(l.startswith(("close", "shutdown")) for l in a[:i]):
+        return "close not acknowledged yet"
+    return real(seq_, a, b, i)
+
+
 def wrong():
     bad = 0
     for what, before, n, m, want in CASES:
@@ -130,7 +184,7 @@ def wrong():
 real = seq.allowed
 if sys.argv[1:] == ["--plant"]:
     missed = []
-    for plant in (full_listener, self_connection):
+    for plant in (full_listener, self_connection, sent_again, any_end):
         seq.allowed = plant
         if not wrong():
             missed.append(plant.__name__)

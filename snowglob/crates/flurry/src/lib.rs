@@ -32,6 +32,9 @@ pub mod mem {
     pub use snowglob_flake::{costs, count_on, counted_on, switch, Cost, Frame, PageMap, MAX_PAGES};
 }
 mod native;
+#[cfg(test)]
+#[path = "../../not_run.rs"]
+mod not_run;
 mod pagestate;
 #[path = "slots_native.rs"]
 mod slots_native;

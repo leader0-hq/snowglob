@@ -32,6 +32,10 @@ pub(super) const HELLO: i64 = 0x6d6f74656c6f636b;
 /// is what protects it. Asked when a guest gets its process and not when the zygote starts, which has to be before the
 /// server has threads or has read what the operator allows.
 pub static ALLOW_NO_LANDLOCK: AtomicBool = AtomicBool::new(false);
+/// Set true by the operator's `--restrict-branch-speculation`, before the zygote starts: the processes that run guest code then run
+/// with indirect branch speculation restricted.
+pub static RESTRICT_BRANCHES: AtomicBool = AtomicBool::new(false);
+pub use snowglob_dome::zygote::can_restrict_branches;
 /// The Landlock level the running zygote reported it reached (the ABI number, or 0 for none). For logging.
 pub(crate) static LANDLOCK_LEVEL: AtomicI32 = AtomicI32::new(-1);
 pub(super) fn may_run_guests() -> bool {
@@ -41,7 +45,8 @@ pub(super) fn may_run_guests() -> bool {
 pub static NCPU: AtomicU64 = AtomicU64::new(1);
 static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Whether the process behind the bell that ends it is gone, with its memory. Waits up to `ms` for that. It alone has the other end of
-/// the pipe, and closes its files after its memory.
+/// the pipe, in the descriptor table of each of its threads, and a thread closes its files after it has given up the memory. So the pipe
+/// is closed when the last thread is through with both (stub/stub.c, `child`; `only_the_helper_has_the_memory_and_every_thread_the_end_pipe`).
 pub(super) fn gone(end: &OwnedFd, ms: i32) -> bool {
     let mut p = libc::pollfd { fd: end.as_raw_fd(), events: 0, revents: 0 };
     // SAFETY: one valid entry.
@@ -161,7 +166,8 @@ fn open_host() -> std::io::Result<Mutex<Host>> {
     let zygote;
     enter::learn();
     let (places, [ctl, cmd]) = Places::new();
-    let (sock, started) = snowglob_dome::zygote::spawn([snowglob_flake::arena_fd(), ctl.as_raw_fd(), cmd.as_raw_fd()])?;
+    let (sock, started) =
+        snowglob_dome::zygote::spawn([snowglob_flake::arena_fd(), ctl.as_raw_fd(), cmd.as_raw_fd()], RESTRICT_BRANCHES.load(Relaxed))?;
     let link = sock.as_raw_fd();
     // SAFETY: plain calls on our end of the link, and a message the kernel fills in no further than the lengths given.
     unsafe {

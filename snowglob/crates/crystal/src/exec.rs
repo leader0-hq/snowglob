@@ -105,6 +105,17 @@ fn parse(fs: &Fs, ino: Ino) -> Result<Elf, Errno> {
     }
     Ok(e)
 }
+
+/// `parse` on a file with this content, for the fuzz target `crystal_elf` in `fuzz/`. It reads the headers and maps nothing. No caller in
+/// the product.
+#[doc(hidden)]
+pub fn fuzz_elf(data: &[u8]) -> Result<(), Errno> {
+    let mut fs = Fs::new();
+    let ino = fs.create(snowglob_fs::ROOT, b"elf", 0o755, &Cred::root())?;
+    fs.write_at(ino, 0, data)?;
+    parse(&fs, ino).map(|_| ())
+}
+
 const VA_END: u64 = MMAP_TOP;
 
 /// Map the segments of `e` displaced by `bias`.

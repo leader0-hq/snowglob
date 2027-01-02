@@ -1,0 +1,1 @@
+{"allow":[{"preset":"pypi"},{"preset":"rise"},{"preset":"npm"},{"preset":"github"}],"limits":{"conns":4},"secrets":["a"]}

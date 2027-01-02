@@ -1569,6 +1569,48 @@ mod tests {
         assert_eq!(field(worker, "CapEff:").trim_start_matches('0'), "", "a worker kept an effective capability");
     }
 
+    /// Each thread of a worker has a descriptor table of its own. Only the helper's has the memory of the tenant's guests, so a guest
+    /// that found a gap in its filter has no descriptor to map it with. And each has the end of the pipe that says the process is gone:
+    /// were it the helper's alone, `gone` would give the place back while a lane of the guest still lives with everything mapped.
+    /// Controls, by hand in stub.c: `CLONE_FILES` in `THREAD_FLAGS` and `thread`, or a lane that doesn't close 3, fails the first part;
+    /// the end bell made in `helper_main` and not in `child` fails the second.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn only_the_helper_has_the_memory_and_every_thread_the_end_pipe() {
+        let _one = alone();
+        let s = loop {
+            prepare(1);
+            if let Some(s) = READY.lock().unwrap().pop() {
+                break s;
+            }
+        };
+        let end = std::fs::read_link(format!("/proc/self/fd/{}", s.end.as_ref().unwrap().as_raw_fd())).unwrap();
+        assert!(end.to_string_lossy().starts_with("pipe:["), "{end:?}");
+        let mut helpers = vec![];
+        let mut threads = 0;
+        for t in std::fs::read_dir(format!("/proc/{}/task", s.pid)).unwrap() {
+            let t = t.unwrap();
+            let held: Vec<_> = match std::fs::read_dir(t.path().join("fd")) {
+                Ok(d) => d.map(|x| std::fs::read_link(x.unwrap().path()).unwrap()).collect(),
+                // A worker is not dumpable, so its files in /proc are root's.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return crate::not_run::not_run("only root may see what a worker holds")
+                }
+                Err(e) => panic!("{e}"),
+            };
+            threads += 1;
+            assert!(held.contains(&end), "thread {:?} doesn't hold the end pipe: {held:?}", t.file_name());
+            let other: Vec<_> = held.iter().map(|x| x.to_string_lossy()).filter(|x| !x.starts_with("pipe:[")).collect();
+            if !other.is_empty() {
+                assert!(other.len() == 1 && other[0].starts_with("/memfd:frames"), "thread {:?} holds {other:?}", t.file_name());
+                helpers.push(t.file_name());
+            }
+        }
+        assert_eq!(threads, s.lanes.len() + 1, "a thread for each lane, and the helper");
+        assert_eq!(helpers.len(), 1, "threads that hold the memory: {helpers:?}");
+        assert_ne!(helpers[0].to_string_lossy(), s.pid.to_string(), "the first thread runs guests");
+    }
+
     /// Where the zygote says that it has no Landlock, no guest gets a process, until the operator allows it. The other rows are the
     /// controls: with either of the two it gets one, so the refusal is not for another reason.
     #[test]

@@ -1,0 +1,14 @@
+target: storage_tree
+Inside a record of the tree store that is right so far: metadata longer than the record.
+
+--- a/crates/storage/src/tree.rs
++++ b/crates/storage/src/tree.rs
+@@ -491,7 +491,7 @@
+ fn state_body(body: &[u8]) -> io::Result<(u64, &[u8], Rd<'_>)> {
+     let mut r = Rd(body);
+     let (np, ml) = (r.u()?, r.u()? as usize);
+-    let (meta, list) = r.0.split_at_checked(ml).ok_or_else(|| bad("the length of metadata"))?;
++    let (meta, list) = r.0.split_at(ml);
+     Ok((np, meta, Rd(list)))
+ }
+ /// Where the contents of a listed page are.

@@ -160,8 +160,71 @@ fn remove(fs: &mut Fs, dir: Ino, name: &[u8]) {
 }
 /// See `Machine::tell_of_copy`.
 pub const COPY_NOTICE: &str = "/dev/sysgenid";
-/// Create the device nodes and mount points a container expects.
-pub fn populate(fs: &mut Fs) {
+/// The largest /etc/hosts of an image that gets a line for the machine.
+const HOSTS_MAX: u64 = 4 << 20;
+/// Is `name` in a line of this /etc/hosts?
+fn has_host(text: &[u8], name: &[u8]) -> bool {
+    text.split(|b| *b == b'\n').any(|line| {
+        let line = line.split(|b| *b == b'#').next().unwrap_or_default();
+        line.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()).skip(1).any(|w| w.eq_ignore_ascii_case(name))
+    })
+}
+/// Give /etc/hosts a line for the machine's own name, as Docker does, unless it has one. Otherwise a program that looks for its own
+/// machine asks a name server, and musl waits 5 s for one that isn't there. What the image has in the file stays. The new file takes the
+/// old one's place only when it is whole, and the place of a link, too: what that leads to is not changed.
+fn name_in_hosts(fs: &mut Fs, etc: Ino, name: &[u8]) -> Result<(), Errno> {
+    const NEW: &[u8] = b".hosts.new";
+    let c = snowglob_fs::Cred::root();
+    let (mut text, mut mode, mut owner) = (vec![], 0o644, (0, 0));
+    match fs.resolve(etc, b"hosts", true, &c) {
+        // A loop leads nowhere either.
+        Err(Errno::ENOENT | Errno::ELOOP) => {}
+        Err(e) => return Err(e),
+        Ok(i) => {
+            let s = *fs.stat(i)?;
+            if s.kind != Kind::File || s.size > HOSTS_MAX {
+                return Ok(());
+            }
+            text.resize(s.size as usize, 0);
+            let n = fs.read_at(i, 0, &mut text)?;
+            text.truncate(n);
+            (mode, owner) = (s.mode, (s.uid, s.gid));
+        }
+    }
+    let had = text.len();
+    // Image builds leave it empty for the runtime to fill.
+    if had == 0 {
+        text.extend_from_slice(b"127.0.0.1\tlocalhost\n::1\tlocalhost\n");
+    }
+    if !name.is_empty() && !has_host(&text, name) {
+        if !text.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+        text.extend_from_slice(&[b"127.0.0.1\t", name, b"\n"].concat());
+    }
+    if text.len() == had {
+        return Ok(());
+    }
+    let new = fs.create(etc, NEW, mode, &c)?;
+    let done = (|| {
+        let mut at = 0;
+        while at < text.len() {
+            match fs.write_at(new, at as u64, &text[at..])? {
+                0 => return Err(Errno::ENOSPC),
+                n => at += n,
+            }
+        }
+        fs.chown(new, Some(owner.0), Some(owner.1), &c)?;
+        fs.chmod(new, mode, &c)?;
+        fs.rename(etc, NEW, etc, b"hosts", 0, &c)
+    })();
+    if done.is_err() {
+        let _ = fs.unlink(etc, NEW, &c);
+    }
+    done
+}
+/// Create the device nodes, mount points and files a container expects. `hostname` is the machine's.
+pub fn populate(fs: &mut Fs, hostname: &str) {
     let c = snowglob_fs::Cred::root();
     for d in ["/proc", "/sys", "/dev", "/dev/shm", "/dev/pts", "/dev/mqueue", "/tmp", "/run"] {
         let mode = if matches!(d, "/dev/shm" | "/tmp" | "/dev/mqueue") { 0o1777 } else { 0o755 };
@@ -204,15 +267,13 @@ pub fn populate(fs: &mut Fs) {
         let _ = fs.write_at(i, 0, &[0; 4096]);
     }
     if let Ok(etc) = fs.resolve(ROOT, b"/etc", true, &c) {
-        // Image builds leave these empty for the runtime to fill.
-        for (name, text) in [("hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost\n"), ("resolv.conf", ""), ("hostname", "")] {
-            let ino = fs.lookup(etc, name.as_bytes(), &c).or_else(|_| fs.create(etc, name.as_bytes(), 0o644, &c));
-            if let Ok(i) = ino {
-                if fs.stat(i).is_ok_and(|s| s.size == 0 && s.kind == Kind::File) && !text.is_empty() {
-                    let _ = fs.write_at(i, 0, text.as_bytes());
-                }
+        for name in ["resolv.conf", "hostname"] {
+            if fs.lookup(etc, name.as_bytes(), &c).is_err() {
+                let _ = fs.create(etc, name.as_bytes(), 0o644, &c);
             }
         }
+        // Without room for it the machine has what the image has.
+        let _ = name_in_hosts(fs, etc, hostname.as_bytes());
     }
 }
 
@@ -1622,5 +1683,124 @@ impl K<'_> {
         }
         self.put(out, &b)?;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Machine;
+    use snowglob_fs::Cred;
+
+    /// A machine with the name `snowglob`, and the files that `f` leaves.
+    fn machine(f: impl FnOnce(&mut Fs, Ino)) -> Machine {
+        let (mut fs, root) = (Fs::new(), Cred::root());
+        let etc = fs.mkdir(ROOT, b"etc", 0o755, &root).unwrap();
+        f(&mut fs, etc);
+        let cfg = crate::Config { hostname: "snowglob".into(), mem_limit_frames: 16384, max_procs: 9, seed: [7; 32], wall_ns: 0 };
+        Machine::new(fs, cfg)
+    }
+    fn write(fs: &mut Fs, dir: Ino, name: &str, mode: u32, text: &[u8]) -> Ino {
+        let i = fs.create(dir, name.as_bytes(), mode, &Cred::root()).unwrap();
+        assert_eq!(fs.write_at(i, 0, text), Ok(text.len()));
+        i
+    }
+    fn read(m: &Machine, path: &str) -> String {
+        let fs = m.fs();
+        let i = fs.resolve(ROOT, path.as_bytes(), true, &Cred::root()).unwrap();
+        let mut b = vec![0; fs.stat(i).unwrap().size as usize];
+        assert_eq!(fs.read_at(i, 0, &mut b), Ok(b.len()));
+        String::from_utf8(b).unwrap()
+    }
+    const OURS: &str = "127.0.0.1\tlocalhost\n::1\tlocalhost\n127.0.0.1\tsnowglob\n";
+
+    /// Without a line for it a program that looks for its own machine asks a name server, and musl waits 5 s for one (issue 371).
+    #[test]
+    fn the_machines_name_is_in_etc_hosts() {
+        assert_eq!(read(&machine(|_, _| ()), "/etc/hosts"), OURS);
+        assert_eq!(read(&machine(|fs, etc| _ = write(fs, etc, "hosts", 0o644, b"")), "/etc/hosts"), OURS);
+        // What an image has there stays, with or without an end to its last line. Names that only look like ours are not ours.
+        for own in [
+            "127.0.0.1 localhost\n",
+            "10.0.0.1 db",
+            "10.0.0.1 snowglobe my-snowglob snowglob.example\n",
+            "# snowglob\n1.2.3.4 a # snowglob\n",
+        ] {
+            let m = machine(|fs, etc| _ = write(fs, etc, "hosts", 0o644, own.as_bytes()));
+            assert_eq!(read(&m, "/etc/hosts"), format!("{}\n127.0.0.1\tsnowglob\n", own.trim_end()), "{own:?}");
+        }
+        // An image that says where the name leads is right.
+        for own in ["10.0.0.1 snowglob\n", "10.0.0.1\ta\tSnowGlob", "::1 snowglob# here\n"] {
+            let m = machine(|fs, etc| _ = write(fs, etc, "hosts", 0o644, own.as_bytes()));
+            assert_eq!(read(&m, "/etc/hosts"), own);
+        }
+    }
+    #[test]
+    fn etc_hosts_keeps_its_owner_and_mode() {
+        let m = machine(|fs, etc| {
+            let i = write(fs, etc, "hosts", 0o444, b"127.0.0.1 localhost\n");
+            fs.chown(i, Some(7), Some(8), &Cred::root()).unwrap();
+        });
+        assert_eq!(read(&m, "/etc/hosts"), "127.0.0.1 localhost\n127.0.0.1\tsnowglob\n");
+        let s = *m.fs().stat(m.fs().resolve(ROOT, b"/etc/hosts", false, &Cred::root()).unwrap()).unwrap();
+        assert_eq!((s.kind, s.mode & 0o7777, s.uid, s.gid, s.nlink), (Kind::File, 0o444, 7, 8, 1));
+    }
+    /// The file takes the link's place, as /etc/resolv.conf does: what the link leads to, or another name of the file, is not changed.
+    #[test]
+    fn a_link_at_etc_hosts_leads_our_line_nowhere() {
+        let root = Cred::root();
+        for (to, want) in [("other", "1.2.3.4 a\n127.0.0.1\tsnowglob\n"), ("../run/hosts", OURS), ("hosts", OURS)] {
+            let m = machine(|fs, etc| {
+                write(fs, etc, "other", 0o600, b"1.2.3.4 a\n");
+                fs.symlink(etc, b"hosts", to.as_bytes(), &root).unwrap();
+            });
+            assert_eq!((read(&m, "/etc/hosts").as_str(), read(&m, "/etc/other").as_str()), (want, "1.2.3.4 a\n"), "{to}");
+            assert!(m.fs().resolve(ROOT, b"/run/hosts", true, &root).is_err(), "{to}");
+        }
+        // With nothing to add the link stays.
+        let m = machine(|fs, etc| {
+            write(fs, etc, "other", 0o644, b"1.2.3.4 snowglob\n");
+            fs.symlink(etc, b"hosts", b"other", &root).unwrap();
+        });
+        let i = m.fs().resolve(ROOT, b"/etc/hosts", false, &root).unwrap();
+        assert_eq!((read(&m, "/etc/hosts").as_str(), m.fs().stat(i).unwrap().kind), ("1.2.3.4 snowglob\n", Kind::Symlink));
+        let m = machine(|fs, etc| {
+            let i = write(fs, etc, "other", 0o644, b"1.2.3.4 a\n");
+            fs.link(i, etc, b"hosts", &root).unwrap();
+        });
+        assert_eq!((read(&m, "/etc/hosts").as_str(), read(&m, "/etc/other").as_str()), ("1.2.3.4 a\n127.0.0.1\tsnowglob\n", "1.2.3.4 a\n"));
+    }
+    /// What can't be read as a list of names, or is too large to go through, is the image's business, and is left whole.
+    #[test]
+    fn what_is_no_list_of_hosts_is_left_alone() {
+        let root = Cred::root();
+        let m = machine(|fs, etc| _ = fs.mkdir(etc, b"hosts", 0o700, &root).unwrap());
+        assert_eq!(m.fs().stat(m.fs().resolve(ROOT, b"/etc/hosts", false, &root).unwrap()).unwrap().kind, Kind::Dir);
+        // A hole of a terabyte costs an image nothing, and would cost the server all its memory.
+        for size in [HOSTS_MAX + 1, 1 << 40] {
+            let m = machine(|fs, etc| {
+                let i = write(fs, etc, "hosts", 0o644, b"1.2.3.4 a\n");
+                fs.truncate(i, size).unwrap();
+            });
+            let i = m.fs().resolve(ROOT, b"/etc/hosts", false, &root).unwrap();
+            assert_eq!(m.fs().stat(i).unwrap().size, size);
+        }
+        // Nothing of ours is left beside it.
+        let m = machine(|_, _| ());
+        let etc = m.fs().resolve(ROOT, b"/etc", true, &root).unwrap();
+        let names: Vec<_> = m.fs().readdir(etc, 0).unwrap().map(|e| String::from_utf8_lossy(e.name).into_owned()).collect();
+        assert!(names.iter().all(|n| [".", "..", "hosts", "hostname", "resolv.conf"].contains(&n.as_str())), "{names:?}");
+    }
+    /// A full disk takes the line, never what the image has.
+    #[test]
+    fn a_full_disk_leaves_etc_hosts_whole() {
+        let m = machine(|fs, etc| {
+            write(fs, etc, "hosts", 0o644, b"1.2.3.4 a\n");
+            let u = fs.usage();
+            fs.set_limits(snowglob_fs::Limits { bytes: u.bytes, inodes: u.inodes + 100 });
+        });
+        assert_eq!(read(&m, "/etc/hosts"), "1.2.3.4 a\n");
+        let etc = m.fs().resolve(ROOT, b"/etc", true, &Cred::root()).unwrap();
+        assert!(m.fs().readdir(etc, 0).unwrap().all(|e| !e.name.starts_with(b".hosts")), "half a file is left");
     }
 }

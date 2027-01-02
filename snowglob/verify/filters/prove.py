@@ -64,7 +64,7 @@ ELSEWHERE = set()
 # What starts threads under a name that somebody else chose, and how those are called with it.
 # No part of a server: programs for tests and measurements, one that prepares machines, one that runs in the guest.
 TOOLS = {"agent", "pk"}
-NAMED = ("thread", "spawn", "spawn_sure", "crew", "ask")
+NAMED = ("thread", "spawn", "spawn_sure", "crew", "ask", "new_named")
 
 
 def names_in_code(root):
@@ -97,9 +97,9 @@ def unnamed(whose, root):
     # The first threads have the name of their program.
     gone = known - set(out) - {"snowglob", "exe", "stub", "lane", "helper"}
     wrong += [f"nobody starts a thread `{n}` any more, or NAMED does not find who does" for n in sorted(gone)]
-    # watchdog.rs `thread`, smp.rs `ask`, util.rs `crew`: with whose names is found above.
-    if len(open_) != 3:
-        wrong.append(f"names from elsewhere: {open_}, 3 expected; can NAMED find who gives them?")
+    # watchdog.rs `thread`, smp.rs `ask`, util.rs `crew`, http.rs `new_named`: with whose names is found above.
+    if len(open_) != 4:
+        wrong.append(f"names from elsewhere: {open_}, 4 expected; can NAMED find who gives them?")
     return wrong, len(out)
 
 
@@ -210,7 +210,7 @@ def threads(got, whose):
         if t["process"] == "stub":
             # All threads of a confined process have one name. Which filter a thread has decides which line it must meet, so what is
             # checked here is that there is exactly one helper, and that it is not the first thread, which runs guest code.
-            name = "helper" if len(t["filters"]) == 3 and any(i[3] == 111 for i in t["filters"][1]) else "lane"
+            name = part(t)
         rs = whose.get((t["process"], name))
         if not rs:
             raise SystemExit(f"the table does not know the thread `{t['thread']}` of a process `{t['process']}`: which calls may it make?")
@@ -222,19 +222,33 @@ def threads(got, whose):
     return out
 
 
+def part(t):
+    """Which thread of a confined process `t` is, by its filters: the helper's is the only one that stops at 111."""
+    return "helper" if len(t["filters"]) == 3 and any(i[3] == 111 for i in t["filters"][1]) else "lane"
+
+
 def descriptors(got, held):
-    """That confined processes hold what the table says, and that no two tenants have a file in common. Nor two processes a pipe."""
-    files, pipes = {}, {}
-    for t in {t["pid"]: t for t in got}.values():
-        if t["process"] in held:
-            may, has = held[t["process"]], {k: v[0] for k, v in t["holds"].items()}
+    """That each thread of the confined processes holds what the table says, that all threads of one have a pipe in common, and that no two
+    tenants have a file in common. Nor two processes a pipe."""
+    files, pipes, common = {}, {}, {}
+    for t in got:
+        what = f"stub-{part(t)}" if t["process"] == "stub" else t["process"]
+        if what in held:
+            may, has = held[what], {k: v[0] for k, v in t["holds"].items()}
             if {k: v for k, v in has.items() if v != may.get("*")} != {k: v for k, v in may.items() if k != "*"}:
-                yield f"process {t['pid']}, {t['process']}, holds {has}"
+                yield f"thread {t['tid']} of process {t['pid']}, {what}, holds {has}"
+            if t["process"] == "stub":
+                mine = {inode for name, inode in t["holds"].values() if name == "pipe"}
+                common[t["pid"]] = common.get(t["pid"], mine) & mine
             for name, inode in t["holds"].values():
                 if name in ("pipe", "pidfd") and pipes.setdefault((name, inode), t["pid"]) != t["pid"]:
                     yield f"process {t['pid']}, {t['process']}, has a {name} in common with {pipes[name, inode]}"
             # The parent of the confined processes is one per server.
             files.setdefault(t["pid"] if t["process"] == "stub-parent" else t["parent"], set()).update(v[1] for v in t["holds"].values())
+    for pid, both in common.items():
+        # procs.rs, `gone`: that this pipe is closed says that no thread is left, so the process' place may be used again.
+        if len(both) != 1:
+            yield f"process {pid}: {len(both)} pipes that all of its threads have, 1 expected"
     seen = [f for fs in files.values() for f in fs]
     if len(files) < 2 or len(seen) != len(set(seen)):
         yield f"files of {len(files)} servers, {len(seen) - len(set(seen))} of them shared"
@@ -353,9 +367,17 @@ def plant(got):
         d = differs(roles[name], f, names)
         bad += d is None
         print(f"{'ok   ' if d else 'WRONG'} {name}, {what}: {show(d, calls) if d else 'not found'}", flush=True)
-    one, other = [t for t in got if t["process"] == "stub"][0], [t for t in got if t["process"] == "stub"][-1]
-    for what, h in ("a descriptor more", one["holds"] | {"4": ["ctl", 0]}), ("the frames of another tenant", one["holds"] | {"3": other["holds"]["3"]}), ("the bells of another process", other["holds"] | {"3": one["holds"]["3"]}):
-        w = list(descriptors([t | {"holds": h} if t["pid"] == one["pid"] else t for t in got], held))
+    helpers, lanes = ([t for t in got if t["process"] == "stub" and part(t) == p] for p in ("helper", "lane"))
+    one, other, lane = helpers[0], helpers[-1], next(t for t in lanes if t["pid"] == helpers[0]["pid"])
+    ends = {v[1] for v in one["holds"].values()} & {v[1] for v in lane["holds"].values()}
+    for what, of, h in (
+        ("a descriptor more", one, one["holds"] | {"4": ["ctl", 0]}),
+        ("the frames of another tenant", one, one["holds"] | {"3": other["holds"]["3"]}),
+        ("the bells of another process", one, other["holds"] | {"3": one["holds"]["3"]}),
+        ("the frames in a thread that runs guests", lane, lane["holds"] | {"3": one["holds"]["3"]}),
+        ("a thread without the pipe that ends the process", lane, {k: v for k, v in lane["holds"].items() if v[1] not in ends}),
+    ):
+        w = list(descriptors([t | {"holds": h} if t["tid"] == of["tid"] else t for t in got], held))
         bad += not w
         print(f"{'ok   ' if w else 'WRONG'} {what}: {w[0] if w else 'not found'}")
     # A living thread without a name, as capture.py keeps it: it must not pass for any. A confined one's role comes from its filters.

@@ -77,7 +77,8 @@ static void sendfds(int what,int fd,int bell){
 }
 // How our kernel interrupts a lane, or ends the process: it writes to a pipe, and the host sends us the signal. So it needs no call that
 // names a process, and has none. The signal comes for each write, also when the pipe is full (Linux 5.14; `snowglob check` tries it).
-// The end for reading stays open here. The guest can make no call that uses it, and when nobody has it any more, we are gone.
+// The end for reading stays open here. The guest can make no call that uses it. That of the bell which ends the process is in the table of
+// every thread (`child`), so when nobody has it any more, all threads have ended, and the memory they shared is gone (procs.rs, `gone`).
 static int bell(int type,int id,int sig){
   int p[2];struct{int type,id;}owner={type,id};
   if(sc(__NR_pipe2,p,O_NONBLOCK,0,0))give_up();
@@ -85,6 +86,8 @@ static int bell(int type,int id,int sig){
   if(sc(__NR_fcntl,p[0],10/*F_SETSIG*/,sig,0)||sc(__NR_fcntl,p[0],15/*F_SETOWN_EX*/,&owner,0)||sc(__NR_fcntl,p[0],F_SETFL,O_NONBLOCK|O_ASYNC,0))give_up();
   return p[1];
 }
+// The bell that ends this process, made before any other thread is there.
+static int the_end;
 #include "calls.h"
 static volatile int lanes_sent;
 // What every lane does before it can run guest code; it ends in its first stop.
@@ -94,7 +97,10 @@ static __attribute__((noreturn)) void lane_main(int slot,int i,int lanes){
   unsigned long none=0;sc(__NR_rt_sigprocmask,2,&none,0,8);
   int b=bell(0/*F_OWNER_TID*/,k->tid,SIGURG),l=listener(NR_STOP,NR_STOP);if(l<0)give_up();
   sendfds(i?1+i:0,l,b);__sync_fetch_and_add(&lanes_sent,1);
-  if(!i){while(lanes_sent<lanes)sc(__NR_sched_yield,0,0,0,0);sc(__NR_close,6,0,0,0);
+  // A lane has a descriptor table of its own, and keeps nothing in it that is of use: not the memory of the tenant's guests (3), which
+  // only the helper maps, nor the link. So a gap in the filter below would still give a guest no descriptor to map others' memory with.
+  sc(__NR_close,3,0,0,0);sc(__NR_close,6,0,0,0);sc(__NR_close,the_end,0,0,0);
+  if(!i){while(lanes_sent<lanes)sc(__NR_sched_yield,0,0,0,0);
     // Everything of the host's that is still mapped: vvar, vdso, the first stack. Splitting vvar is refused, so all at once.
     if(sc(__NR_munmap,CMD_VA+CMD_SIZE,0x7ffffffff000-(CMD_VA+CMD_SIZE),0,0))DIE(17);
     if(sc(__NR_munmap,0x10000,0x700000000000-0x10000,0,0))DIE(18);}
@@ -107,9 +113,9 @@ static __attribute__((noreturn)) void lane_main(int slot,int i,int lanes){
 }
 static int the_slot,the_lanes,the_parent;
 __attribute__((used)) void lane_entry(int i){lane_main(the_slot,i,the_lanes);}
-// A new thread of this process: `lane` >= 1 is a lane, 0 the helper.
+// A new thread of this process: `lane` >= 1 is a lane, 0 the helper. It gets a copy of our descriptors, not a share in them (no CLONE_FILES).
 static void thread(int lane,char*top){
-  long fl=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM,r;
+  long fl=CLONE_VM|CLONE_FS|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM,r;
   register long r10 asm("r10")=0,r8 asm("r8")=0,r12 asm("r12")=lane,r13 asm("r13")=the_slot;
   asm volatile("syscall\n test %%rax,%%rax\n jnz 1f\n test %%r12,%%r12\n jz 2f\n mov %%r12,%%rdi\n call lane_entry\n hlt\n2: mov %%r13,%%rdi\n call helper_entry\n hlt\n1:":"=a"(r):"a"(__NR_clone),"D"(fl),"S"(top),"d"(0),"r"(r10),"r"(r8),"r"(r12),"r"(r13):"rcx","r11","memory");
   if(r<0)give_up();
@@ -143,6 +149,9 @@ static __attribute__((noreturn)) void child(int slot,int lanes){
   for(int i=0;i<7;i++)if(sc(__NR_rt_sigaction,sigs[i],sigs[i]==SIGSYS?&y:&a,0,8))give_up();
   static char stacks[LANES][4096] __attribute__((aligned(16)));
   the_slot=slot;the_lanes=lanes;
+  // Here and not in the helper: each thread gets a copy of the end for reading. Were it the helper's alone, its end would look like that of
+  // the whole process, and our kernel would give our place to another machine while a lane may still run.
+  the_end=bell(1/*F_OWNER_PID*/,sc(__NR_getpid,0,0,0,0),SIGKILL);
   for(int i=0;i<lanes;i++)thread(i,stacks[i]+sizeof stacks[i]-64);
   while(!*(volatile int*)&CTL->helper_ready)sc(__NR_sched_yield,0,0,0,0);
   lane_main(slot,0,lanes);
@@ -243,7 +252,7 @@ static int wall(void){
 // everything it doesn't know gets SIGSYS, as the guest's calls do anyway: for what is allowed below, the filter of the thread that runs
 // a guest says TRAP again, and the stricter answer counts. In the zygote nobody waits for that signal, so it ends.
 // What it doesn't see: whom F_SETOWN_EX names, since that lies in memory.
-#define THREAD_FLAGS (CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM)
+#define THREAD_FLAGS (CLONE_VM|CLONE_FS|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM)
 static void fence(void){
   #define YES(n) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,n,0,1),RET(SECCOMP_RET_ALLOW)
   #define LOW(i) BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[i]))
