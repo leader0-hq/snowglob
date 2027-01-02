@@ -315,6 +315,40 @@ jobs:
       - name: The faults planted in the store's notes
         run: sh -c 'ulimit -c 0; exec python3 -I verify/edges/plant_tree.py'
 
+  # Every fuzz target in snowglob/fuzz/targets/fuzz_targets/, each for a fixed time (about an hour
+  # in all), coverage-guided (libFuzzer) with the corpus kept in the Actions cache, not in the
+  # repository. The job fails on any crash and on a target that did not run. The control of the
+  # targets (fuzz/planted.sh) takes checks out of the decoders in a copy of the sources, one at a time,
+  # and the targets must find each from their seeds. The logs are public, so the input of a crash isn't shown.
+  fuzz:
+    if: inputs.job == '' || inputs.job == 'fuzz'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m
+      - run: rustup toolchain install "$(cat packaging/toolchain)" --profile minimal --no-self-update && rustup default "$(cat packaging/toolchain)"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { workspaces: "snowglob/fuzz", save-if: "true" }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: snowglob/fuzz/corpus
+          key: fuzz-corpus-${{ github.sha }}
+          restore-keys: |
+            fuzz-corpus-
+      - name: The targets, each for a fixed time
+        run: sh -c 'ulimit -c 0; exec fuzz/run-night.sh "$1" 240' sh "$GITHUB_WORKSPACE/snowglob/fuzz/corpus"
+      - name: "The control: a planted fault must be found"
+        run: sh -c 'ulimit -c 0; exec fuzz/planted.sh'
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: snowglob/fuzz/corpus
+          key: fuzz-corpus-${{ github.sha }}
+
   # The performance gate against the last night, both sides in one job so that they share the runner
   # (the rule: both sides on the same machine, alternating, 5 rounds). The last night's commit is kept
   # in the Actions cache; on the first run there is none, and the gate compares the commit with itself

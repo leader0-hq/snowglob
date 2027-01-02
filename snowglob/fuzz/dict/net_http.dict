@@ -1,0 +1,12 @@
+# What means something to the decoder: -dict of libFuzzer.
+"\x0d\x0a\x0d\x0a"
+"\x0d\x0a"
+"\x0a"
+"Content-Length: 99999999999999\x0d\x0a"
+"Transfer-Encoding: chunked\x0d\x0a"
+"0\x0d\x0a\x0d\x0a"
+"ffffffff\x0d\x0a"
+"sk-0123456789"
+"HTTP/1.1 200 OK\x0d\x0a"
+"\xff\xfe"
+"\x00"

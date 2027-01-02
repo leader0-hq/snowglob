@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**513 sites** in 68 files: 78 with a test, a proof or a switch named beside them, 435 by reading only or not settled by reading.
+**514 sites** in 68 files: 79 with a test, a proof or a switch named beside them, 435 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -473,13 +473,14 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `memory_file` | block | `bea64127` | a constant name | by reading only |
 | `memory_file` | block | `68045d99` | a constant name; before Linux 6.3 the flag is unknown | by reading only |
+| `restrict_own_branches` | block | `156c8c73` | a system call that takes numbers only, no pointer | `the_zygote_has_restricted_branches_only_when_asked_or_does_not_run` |
 | `spawn` | block | `d9913b34` | a new descriptor (checked above), owned once | by reading only |
 | `spawn` | block | `f1ee8b23` | the bytes live across the call | by reading only |
 | `spawn` | block | `11182062` | the call fills two numbers of a live array | by reading only |
 | `spawn` | block | `21ec4e7a` | two new descriptors, owned once from here on, and closed on every way out | by reading only |
 | `spawn` | block | `47417d62` | the option is read from `on`, which lives | by reading only |
 | `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
-| `spawn` | block | `b71d0e8b` | as above; the child ends here, in the program or in `_exit` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
+| `spawn` | block | `39bfb0c7` | as above; the child ends here, in the program or in `_exit` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 
 ## crates/flake/src/arena.rs
 

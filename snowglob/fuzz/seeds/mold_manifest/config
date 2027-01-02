@@ -1,0 +1,1 @@
+{"architecture":"amd64","os":"linux","config":{"Env":["PATH=/bin","A=b"],"Entrypoint":["/bin/sh","-c"],"Cmd":["true"],"WorkingDir":"/work","User":"70:70","ExposedPorts":{"80/tcp":{},"53/udp":{},"8000-8100":{}},"Volumes":{"/data":{}},"StopSignal":"SIGINT","Labels":{"a":"b"}}}

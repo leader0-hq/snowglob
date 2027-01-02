@@ -1,0 +1,14 @@
+target: edge_http
+Behind a state of the parser: the line end after a chunk is looked at before it has come.
+
+--- a/crates/base-edge/src/http.rs
++++ b/crates/base-edge/src/http.rs
+@@ -367,7 +367,7 @@
+                 }
+                 // Trailers are not accepted.
+                 Stage::Gap | Stage::End => {
+-                    if rest.len() < 2 {
++                    if rest.is_empty() {
+                         return Ok((at, false));
+                     }
+                     if &rest[..2] != b"\r\n" {

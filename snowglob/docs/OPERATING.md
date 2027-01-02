@@ -196,9 +196,11 @@ All of these take `--data DATA` and run as the same user as the server:
 * A published port of a machine is open to everybody who reaches the address in `--expose` (127.0.0.1 unless you set it).
 * The server speaks plain HTTP and listens on this host only. For others put a proxy with TLS before it. All clients then have the proxy's
   address, so let it take in whole requests before it passes them on (nginx does by default) and limit connections there.
-* `--demo` gives strangers a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
+* `--demo` gives visitors a token without a key, in the console, so it needs `--console` and is refused without it. A visitor reaches only what that token made. **The other way there is no wall:** every key of
   the same tenant lists, reads, uses and deletes the sessions of visitors like all others. Tell visitors not to type in secrets, or give the
-  demo a server of its own to which nobody else has a key.
+  demo a server of its own to which nobody else has a key. Don't open it to the internet: whoever reaches it runs programs on your host, and
+  1.0 claims no isolation for strangers' code. The start says so when `--listen`, `--proxy` or `--public-url` says that
+  others than this host reach it; a proxy or tunnel that none of them names isn't seen.
 
 ### The web console
 
@@ -255,6 +257,19 @@ kernel.yama.ptrace_scope = 1
 vm.unprivileged_userfaultfd = 0
 user.max_user_namespaces = 0
 ```
+
+## Branch speculation, with several tenants
+
+On a processor that guesses where a branch goes, what one process has taught the guesser can affect what another does on the same
+core. `snowglob serve --restrict-branch-speculation` starts the processes that run guest code with that guessing restricted
+(Linux's `PR_SPEC_INDIRECT_BRANCH`, force-disabled, so that a guest can't turn it back). The server's own processes are not
+changed. It is off by default, and the server doesn't start with it where the host refuses the restriction.
+
+It is slower. Measured on one virtual machine with 4 CPUs and no hyper-threading (2 January 2027, Linux 6.18, 20 rounds, 10 for
+Postgres, alternating with and without): a loop of file lookups and a ping-pong between two processes took about twice as long,
+starting programs about 65% longer, Postgres transactions (`pgbench`) about 45 to 55% longer; Python that mostly computes showed
+no clear difference. Measure your own work on your own processor before you switch it on. It narrows one way in which tenants
+on a core can affect each other; it does not cover timing through caches, and it isn't core scheduling.
 
 ## Numeric flags
 

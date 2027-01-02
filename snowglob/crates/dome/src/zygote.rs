@@ -28,10 +28,25 @@ pub fn memory_file() -> Result<RawFd, i32> {
         fd => Ok(fd),
     }
 }
+/// Linux's numbers; older C library headers have none of them.
+const PR_SET_SPECULATION_CTRL: libc::c_int = 53;
+const PR_SPEC_INDIRECT_BRANCH: libc::c_ulong = 1;
+const PR_SPEC_FORCE_DISABLE: libc::c_ulong = 8;
+/// Restrict indirect branch speculation for the calling thread and all that it starts, for good: it stays across `exec`.
+fn restrict_own_branches() -> bool {
+    // SAFETY: a system call that takes numbers only.
+    unsafe { libc::prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_INDIRECT_BRANCH, PR_SPEC_FORCE_DISABLE, 0, 0) == 0 }
+}
+/// Whether this host lets a process restrict its indirect branch speculation. Tried in a thread of its own, which ends with it.
+pub fn can_restrict_branches() -> std::io::Result<()> {
+    let tried = || if restrict_own_branches() { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    std::thread::Builder::new().spawn(tried)?.join().unwrap_or_else(|_| Err(std::io::Error::other("the thread that tried it ended")))
+}
 /// Start the zygote. It gets `given` on 3, 4 and 5 (the arena, the control pages and the pages of commands) and its end of the link on 6;
 /// every other descriptor of ours is closed before it runs, or it doesn't run. Returns our end of the link and its number. Call it while this process may
-/// still start a program: before it confines itself.
-pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
+/// still start a program: before it confines itself. With `restrict_branches`, it and every process that it starts, those that run
+/// guest code, run with indirect branch speculation restricted, or it doesn't run.
+pub fn spawn(given: [RawFd; 3], restrict_branches: bool) -> std::io::Result<(OwnedFd, i32)> {
     let exe = crate::stub::ELF;
     let bin = memory_file().map_err(std::io::Error::from_raw_os_error)?;
     // SAFETY: a new descriptor.
@@ -82,6 +97,7 @@ pub fn spawn(given: [RawFd; 3]) -> std::io::Result<(OwnedFd, i32)> {
             if libc::fcntl(hi[4], libc::F_SETFD, libc::FD_CLOEXEC) < 0
                 || libc::syscall(libc::SYS_close_range, 7, hi[4] - 1, 0) != 0
                 || libc::syscall(libc::SYS_close_range, hi[4] + 1, u32::MAX, 0) != 0
+                || restrict_branches && !restrict_own_branches()
             {
                 fail();
             }
@@ -171,7 +187,7 @@ mod tests {
         if planted {
             no_close_range();
         }
-        let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd())).unwrap();
+        let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd()), false).unwrap();
         // Until it runs the program, or ends.
         let t = std::time::Instant::now();
         let (mut held, mut st) = (vec![], 0);
@@ -200,6 +216,66 @@ mod tests {
         // Nor its own twice.
         assert!(held.len() <= 4, "the zygote has more than it was given: {held:?} (status {st})");
     }
+    /// `prctl(PR_SET_SPECULATION_CTRL)` answers EPERM from now on, as on a host whose mitigation for processes is switched off.
+    fn no_speculation_control() {
+        let (eperm, ok) = (0x0005_0000 | libc::EPERM as u32, 0x7fff_0000);
+        let prog = [
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 3, k: libc::SYS_prctl as u32 },
+            libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 16 },
+            libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: PR_SET_SPECULATION_CTRL as u32 },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: eperm },
+            libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: ok },
+        ];
+        let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
+        // SAFETY: the program lives across the call, which copies it.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, 2, &fp as *const _ as libc::c_ulong, 0, 0), 0);
+        }
+    }
+    /// With the restriction asked for, the zygote runs with it, and so does everything that it starts; where the host refuses it (some
+    /// do, and the planted refusal shows it everywhere), the zygote doesn't run. Without it the zygote runs unrestricted (the control).
+    /// In a process of its own for the planted refusal, as the fault stays.
+    #[test]
+    fn the_zygote_has_restricted_branches_only_when_asked_or_does_not_run() {
+        const ALONE: &str = "SNOWGLOB_TEST_NO_SPECULATION_CONTROL";
+        const NAME: &str = "zygote::tests::the_zygote_has_restricted_branches_only_when_asked_or_does_not_run";
+        if std::env::var_os(ALONE).is_some() {
+            no_speculation_control();
+            assert!(can_restrict_branches().is_err(), "the planted refusal");
+        } else {
+            let me = std::env::current_exe().unwrap();
+            let o = std::process::Command::new(me).args(["--exact", NAME, "--test-threads=1", "--nocapture"]).env(ALONE, "1").output();
+            let o = o.unwrap();
+            let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && out.contains("1 passed"), "with the refusal:\n{out}");
+        }
+        let allowed = can_restrict_branches().is_ok();
+        let fds = ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
+        for ask in [false, true] {
+            let (link, pid) = spawn(fds.each_ref().map(|f| f.as_raw_fd()), ask).unwrap();
+            // Its first word comes once it runs its program; none comes from one that doesn't run.
+            let mut hello = [0i64; 2];
+            // SAFETY: a buffer of that size.
+            let heard = unsafe { libc::recv(link.as_raw_fd(), hello.as_mut_ptr().cast(), 16, 0) };
+            let runs = !ask || allowed;
+            assert_eq!(heard, if runs { 16 } else { 0 }, "asked {ask}, allowed {allowed}");
+            // Where the host allows nothing, its status says nothing about what was asked.
+            if runs && allowed {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+                let line = status.lines().find(|l| l.starts_with("SpeculationIndirectBranch:")).expect("Linux 5.17 or later says it");
+                assert_eq!(line.contains("force disabled"), ask, "asked {ask}: {line}");
+            }
+            drop(link);
+            let mut st = 0;
+            // SAFETY: our own child.
+            assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+            if !runs {
+                assert_eq!(libc::WEXITSTATUS(st), 98, "ended before its program");
+            }
+        }
+    }
     /// A host that gives no more processes refuses the zygote with the error, and the process that asked goes on (issue 100, 7.7:
     /// a fork that failed under a low pids.max ended servers). In a process of its own, as the fault stays. The control is the same
     /// start without the fault, which works: it is the planted fault that is answered, and not another.
@@ -207,7 +283,7 @@ mod tests {
     fn a_host_without_processes_refuses_the_zygote() {
         const ALONE: &str = "SNOWGLOB_TEST_NO_PROCESSES";
         let given = || ["/dev/null"; 3].map(|p| std::fs::File::open(p).unwrap());
-        let start = |fds: &[std::fs::File; 3]| spawn(fds.each_ref().map(|f| f.as_raw_fd()));
+        let start = |fds: &[std::fs::File; 3]| spawn(fds.each_ref().map(|f| f.as_raw_fd()), false);
         if std::env::var_os(ALONE).is_none() {
             let fds = given();
             let (link, pid) = start(&fds).expect("the control: without the fault the zygote starts");
@@ -254,23 +330,26 @@ mod after_fork_tests {
             let (ok, said) = after_fork::passed(&mut after_fork::again(NAME));
             return assert!(ok, "{said}");
         }
+        // With each step that the host allows.
         let n = after_fork::calls(|| {
-            let fd = memory_file().unwrap();
-            let (_link, pid) = spawn([fd; 3]).unwrap();
-            // Not before it is the program: ended earlier, it would have done nothing that could be seen.
-            let (exe, t) = (|p: i32| std::fs::read_link(format!("/proc/{p}/exe")), std::time::Instant::now());
-            // SAFETY: a plain query.
-            let mine = exe(unsafe { libc::getpid() }).unwrap();
-            while exe(pid).is_ok_and(|e| e == mine) {
-                assert!(t.elapsed().as_secs() < 10, "it never was the program");
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            // SAFETY: our own child.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                let mut st = 0;
-                assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
-                assert!(!libc::WIFEXITED(st) || ![98, 99].contains(&libc::WEXITSTATUS(st)), "it never was the program");
+            for restrict in [false, can_restrict_branches().is_ok()] {
+                let fd = memory_file().unwrap();
+                let (_link, pid) = spawn([fd; 3], restrict).unwrap();
+                // Not before it is the program: ended earlier, it would have done nothing that could be seen.
+                let (exe, t) = (|p: i32| std::fs::read_link(format!("/proc/{p}/exe")), std::time::Instant::now());
+                // SAFETY: a plain query.
+                let mine = exe(unsafe { libc::getpid() }).unwrap();
+                while exe(pid).is_ok_and(|e| e == mine) {
+                    assert!(t.elapsed().as_secs() < 10, "it never was the program");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                // SAFETY: our own child.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    let mut st = 0;
+                    assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+                    assert!(!libc::WIFEXITED(st) || ![98, 99].contains(&libc::WEXITSTATUS(st)), "it never was the program");
+                }
             }
         });
         assert_eq!(n, 0, "calls of the allocator between fork and exec");
