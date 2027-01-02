@@ -336,6 +336,7 @@ memory() { # one customer against the memory of all, in a control group as the h
 cheats() { python3 -I verify/cheats.py && python3 -I verify/cheats.py --plant; }
 heart() { python3 -I verify/heart.py; }
 model() { python3 -I verify/pages/run.py; }
+walmodel() { python3 -I verify/wal/run.py; }
 heart_planted() { python3 -I verify/heart.py --plant; }
 perf() {
     local g=${SNOWGLOB_PERF_GATE:-scripts/perf-gate.sh}
@@ -387,13 +388,14 @@ else
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
+    step walmodel 2 model walmodel
     step restricted "$cores" fuzz restricted
     step trouble 1 restricted trouble
     step outside 1 trouble outside
     step disk 1 outside disk
     step memory "$cores" disk memory
     step install "$cores" memory install
-    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,advisories,ordering,install perf
+    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,walmodel,advisories,ordering,install perf
     # Last, with every core: one of its tests reads the CPU time of threads that spin, and finds nothing beside other work.
     step sanitizers "$cores" miri,perf sanitizers
 fi
