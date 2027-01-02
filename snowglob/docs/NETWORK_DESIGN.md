@@ -97,7 +97,8 @@ Networked machines can time themselves against outside clocks, so machines of di
 ## In the server
 
 * **Processes.** Before the server confines itself it starts a *launcher*, which starts the broker, and another one if that dies. The launcher gives up new rights and can write
-  only in the state directory (with `--multi` it is under the starter's rules besides); it needs the right to become the broker's user and to read the keys. It reads one byte at a time from the server, which
+  only in the state directory (with `--multi` it is under the starter's rules besides); it needs the right to become the broker's user and to read the keys, and of root's capabilities it keeps
+  those for that alone; a filter leaves it the system calls that starting a broker takes. It reads one byte at a time from the server, which
   only means "start another", and takes no path, name or argument from it. It starts five at once and then one every 10 s, since each has fresh limits per second. Log, counters and CA are in `DATA.network`, or `ROOT/network/TENANT`, outside
   what the server of a tenant may write. A broker holds a lock on that directory, so that a new one does not count beside an old one.
 * **Order.** The server marks a machine as stored whenever it dials, sends or closes, and hands these to the broker after that state is durable. Whatever moment the server dies at, no machine has forgotten a request that

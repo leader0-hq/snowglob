@@ -124,10 +124,8 @@ def table():
             continue  # kernel.py reads it
         elif m := re.fullmatch(r"as ([\w-]+)", line):
             cur["rules"], cur["otherwise"] = list(roles[m[1]]["rules"]), roles[m[1]]["otherwise"]
-        elif line.startswith("open: "):
-            cur["otherwise"] = "open"
-        elif m := re.fullmatch(r"otherwise (\w+)", line):
-            cur["otherwise"] = RESULTS[m[1]]
+        elif m := re.fullmatch(r"otherwise (\w+)(?: (E\w+))?", line):
+            cur["otherwise"] = 0x00050000 | getattr(errno, m[2]) if m[1] == "refuse" else RESULTS[m[1]]
         elif m := re.fullmatch(r"(\w+)(?: (E\w+))?: ([\w ]+?)(?: if (.+))?", line):
             r = 0x00050000 | getattr(errno, m[2]) if m[1] == "refuse" else RESULTS[m[1]]
             nrs = [int(c) if c.isdigit() else calls[c] for c in m[3].split()]
@@ -223,8 +221,8 @@ def threads(got, whose):
 
 
 def part(t):
-    """Which thread of a confined process `t` is, by its filters: the helper's is the only one that stops at 111."""
-    return "helper" if len(t["filters"]) == 3 and any(i[3] == 111 for i in t["filters"][1]) else "lane"
+    """Which thread of a confined process `t` is, by its filters: the helper's is the only one that stops at 111. With `--multi` the starter's is below these."""
+    return "helper" if len(t["filters"]) >= 3 and any(i[3] == 111 for i in t["filters"][1]) else "lane"
 
 
 def descriptors(got, held):
@@ -260,9 +258,7 @@ def prove(got):
     for (name, filters, pid, places), ts in threads(got, whose).items():
         role, filters = roles[name], json.loads(filters)
         seen.add(name)
-        if role["otherwise"] == "open":
-            ok, why = not filters, "no filter, as the table says" if not filters else "has a filter"
-        elif not filters:
+        if not filters:
             ok, why = False, "has no filter"
         else:
             names = lets | dict(zip(("a0", "a1", "a2", "a3", "a4", "a5"), bpf.ARGS)) | {"ip": bpf.IP, "OWN": pid or ts[0]["pid"]} | json.loads(places)
@@ -293,7 +289,7 @@ def plant(got):
     built into the product as well."""
     lets, roles, whose, calls, held = table()
     groups = threads(got, whose)
-    JEQ, RET = 0x15, 0x06
+    JEQ, JGE, RET = 0x15, 0x35, 0x06
 
     def put(f, i, *new):
         f[i:i + len(new)] = [list(x) for x in new]
@@ -303,6 +299,10 @@ def plant(got):
 
     def call(f, nr):
         return first(f, JEQ, None, None, nr)
+
+    def jump(f, nr):
+        """In a filter that halves: the place where the calls from `nr` on are told from those before."""
+        return first(f, JGE, None, None, nr)
 
     def more(f, nr):
         i = call(f, at["getcpu"])
@@ -338,6 +338,12 @@ def plant(got):
         # Of the reviewer, too (a review of c32eea30).
         ("image-helper", "its own filter lets through what it would kill", lambda f: [put(f[0], i, (RET, 0, 0, RESULTS["allow"])) for i in range(len(f[0])) if f[0][i][0] == RET and f[0][i][3] == RESULTS["kill"]]),
         ("image-helper", "one call more", lambda f: [more(x, at["ptrace"]) for x in f]),
+        ("launcher", "one call more", lambda f: more(f[0], at["ptrace"])),
+        ("launcher", "any signal", lambda f: put(f[0], call(f[0], at["kill"]) + 2, (0x05, 0, 0, 0))),
+        ("launcher", "processes with namespaces of their own", lambda f: put(f[0], call(f[0], at["clone"]) + 2, (0x05, 0, 0, 1))),
+        ("starter", "the architecture forgotten", lambda f: put(f[0], 1, (0x05, 0, 0, 1))),
+        ("starter", "the number before a range", lambda f: put(f[0], jump(f[0], at["execve"]), (JGE, *f[0][jump(f[0], at["execve"])][1:3], at["execve"] - 1))),
+        ("starter", "what it doesn't name ends the process", lambda f: [put(f[0], i, (RET, 0, 0, RESULTS["kill"])) for i in range(len(f[0])) if f[0][i][0] == RET and f[0][i][3] == 0x50000 | errno.ENOSYS]),
         ("front", "a connection to somebody", lambda f: more(f[0], at["connect"])),
         ("server", "clocks of another process", lambda f: put(f[0], call(f[0], at["clock_gettime"]) + 2, (0x05, 0, 0, 1))),
         ("server-guest", "the processors of another process", lambda f: [put(x, call(x, at["sched_getaffinity"]) + 2, (0x05, 0, 0, 1)) for x in f]),
@@ -359,7 +365,8 @@ def plant(got):
     ]
     bad = 0
     for name, what, change in faults:
-        (_, filters, pid, places), ts = next((k, v) for k, v in groups.items() if k[0] == name)
+        # Of those of both runs the last: without the starter's filter below, where there is one without.
+        (_, filters, pid, places), ts = [(k, v) for k, v in groups.items() if k[0] == name][-1]
         f = json.loads(filters)
         change(f)
         assert f != json.loads(filters), what

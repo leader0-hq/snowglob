@@ -66,7 +66,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**517 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**518 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 441 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -427,7 +427,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `install` | block | `7d76730f` | `getpid` takes no pointer | by reading only (nothing to check: no pointer) |
-| `no_capabilities` | block | `9a7bf70a` | the header and data structures live across the calls and have the size of this version of `capset` | `a_confined_broker_has_no_capability_and_no_raw_socket` |
+| `only_capabilities` | block | `293e813f` | the header and data structures live across the calls and have the size of this version of `capset` | `a_confined_broker_has_no_capability_and_no_raw_socket`, `a_launcher_keeps_what_a_broker_of_its_own_user_needs` |
 | `shut_strays` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
 | `shut_strays` | block | `5b0889ef` | a descriptor number read from `/proc/self/fd`, a buffer of ours | by reading only; exercised by `inherited_writable_descriptors_are_shut` |
 | `shut_strays` | block | `8b59f0af` | the descriptor is not used again by this process | by reading only; exercised by `inherited_writable_descriptors_are_shut` (it looks at what is shut, not at what must stay open) |
@@ -436,6 +436,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `Started::now` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
 | `Started::now` | block | `5b0889ef` | `fstat` of a number into a buffer of ours; one that is gone fails | by reading only; exercised by `what_was_opened_after_the_start_is_kept` |
 | `process_and` | block | `0c698956` | `prctl` with numbers only | by reading only (nothing to check: no pointer) |
+| `process_and` | block | `4dc371e4` | a plain query | by reading only |
 | `pull::share` | block | `3b9d84e7` | `geteuid` takes no pointer | by reading only |
 | `pull::lose_root` | block | `5bdc2f95` | calls on this process's own credentials with arrays that live | by reading only; exercised by `the_image_helper_keeps_to_its_own` |
 | `pull::die_with` | block | `8760d379` | `prctl` with numbers only | by reading only |
@@ -462,7 +463,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Filter::install` | block | `66410877` | the filter program outlives the call and its length is right | `filters_kill`; `verify/filters/run.sh` and its planted faults |
+| `put_up` | block | `66410877` | the filter program outlives the call and its length is right | `filters_kill`; `verify/filters/run.sh` and its planted faults |
 | `Lock::close` | block | `8d7fed2b` | the Landlock structures match the kernel ABI and live across the calls; the descriptor is a new one of ours | `each_part_takes_its_own` with the control `PK_LANDLOCK3`; `a_lock_that_cannot_be_closed_is_an_error` |
 | `version` | block | `3309706c` | asks for the version, no pointer | by reading only (nothing to check: no pointer) |
 | `libraries` | block | `2deb0959` | a valid C string; these are libraries the C library would load by itself, and they stay loaded | by reading only; exercised by `libraries_get_along` |

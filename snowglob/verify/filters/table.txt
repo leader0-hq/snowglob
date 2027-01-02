@@ -1,7 +1,7 @@
 # What each thread of a running snowglob may ask of the host kernel, on x86-64. prove.py shows that this is, for every call there can be,
 # exactly what the host does with the filters of that thread, read back from the host.
 #
-#   role NAME: PROCESS THREADS...    whose filters these are; `open` instead of rules: there is no filter, and why that is so
+#   role NAME: PROCESS THREADS...    whose filters these are
 #   holds PROCESS: N=NAME... *=NAME  each of its threads (stub-lane, stub-helper: those of a stub) has exactly these descriptors, and any number of the last kind. This is looked at in the captured processes, it is no proof
 #   elsewhere THREADS...: REASON      names in our code of threads that `snowglob serve` never has
 #   as ROLE                           the rules of that role, which stands above, and nothing else
@@ -62,6 +62,9 @@ let PRIO_PROCESS = 0
 let PROCESS = 0x1011
 let THREAD = 0x50b00
 let SIGKILL = 9
+let SIGTERM = 15
+# CLONE_NEWNS, CGROUP, UTS, IPC, USER, PID and NET.
+let NAMESPACES = 0x7e020000
 let F_SETSIG = 10
 let F_SETOWN_EX = 15
 let F_SETPIPE_SZ = 1031
@@ -153,7 +156,8 @@ refuse ENOSYS: membarrier
 refuse ENOMEM: mincore
 refuse EPERM: msync
 # Threads, clocks, what a process asks about itself.
-allow: clone if low(a0) & CLONE_THREAD != 0
+allow: clone if low(a0) & CLONE_THREAD != 0 and low(a0) & NAMESPACES == 0
+refuse EPERM: clone if low(a0) & CLONE_THREAD != 0
 refuse ENOSYS: clone3
 allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl seccomp
 allow: prctl if low(a0) == PR_SET_NAME or low(a0) == PR_SET_NO_NEW_PRIVS or low(a0) == PR_GET_DUMPABLE or low(a0) == PR_GET_SECUREBITS
@@ -216,8 +220,11 @@ refuse EPERM: prlimit64 if low(a0) == 0 and a2 == 0
 
 role image-starter: image-starter snowglob exe
 otherwise kill
-# Starting helpers and ending them. Signals go to processes of its own user only, but to any of these.
-allow: fork clone execve setpgid wait4 waitid kill tgkill
+# Starting helpers, in no namespace of their own, and ending them. Whose process that is, Landlock says (from version 6 on).
+allow: clone if low(a0) & NAMESPACES == 0
+refuse EPERM: clone
+allow: kill if low(a1) == SIGKILL
+allow: fork execve setpgid wait4 waitid tgkill
 allow: landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp prctl prlimit64 capget capset setpriority
 allow: mmap mprotect munmap madvise mremap brk memfd_create mincore msync
 refuse ENOSYS: membarrier clone3
@@ -265,7 +272,8 @@ allow: munmap madvise mremap brk memfd_create
 refuse ENOSYS: membarrier
 refuse ENOMEM: mincore
 refuse EPERM: msync
-allow: clone if low(a0) & CLONE_THREAD != 0
+allow: clone if low(a0) & CLONE_THREAD != 0 and low(a0) & NAMESPACES == 0
+refuse EPERM: clone if low(a0) & CLONE_THREAD != 0
 refuse ENOSYS: clone3
 allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl seccomp
 allow: prctl if low(a0) == PR_SET_NAME or low(a0) == PR_SET_NO_NEW_PRIVS or low(a0) == PR_GET_DUMPABLE or low(a0) == PR_GET_SECUREBITS
@@ -317,8 +325,37 @@ refuse EPERM: uname getrusage sched_getparam sched_getscheduler msync
 refuse ENOMEM: mincore
 refuse EPERM: prlimit64 if low(a0) == 0 and a2 == 0
 
+# ---- The starter of servers, with `--multi` ------------------------------------------------------------------------------------------
+# All that serves a tenant lives under this filter and narrower ones: servers, the parent of the confined processes and these, the starter
+# of the image helpers, the launcher and the broker. So it refuses with an error and ends nobody, and it takes nothing from any of them: each
+# is captured with it, and without it as a server of its own, and has to meet the same lines above and below.
+
 role starter: starter snowglob
-open: it starts servers when the front names a tenant and checks that name; Landlock only, as the servers would inherit a filter
+otherwise refuse ENOSYS
+allow: clone if low(a0) & NAMESPACES == 0
+refuse EPERM: clone
+allow: kill if low(a1) == SIGKILL or low(a1) == SIGTERM
+refuse EPERM: kill
+allow: fork execve setpgid wait4 waitid tgkill
+# The parent of the confined processes is a program in memory, and ends them by a descriptor.
+allow: execveat close_range pidfd_send_signal getpgrp
+# A server of root gives directories to the user of its broker and to that of its image helpers, and a broker becomes its user.
+allow: chown lchown fchownat chmod fchmod fchmodat chdir setgroups setresgid setresuid
+allow: landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp prctl prlimit64 capget capset setpriority
+allow: mmap mprotect munmap madvise mremap brk memfd_create mincore msync
+refuse ENOSYS: membarrier clone3
+allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
+allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek fcntl ioctl
+allow: socket socketpair bind listen connect getsockname getpeername getsockopt setsockopt
+allow: openat open mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
+allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl
+allow: clock_gettime clock_getres clock_nanosleep nanosleep gettimeofday time setitimer
+allow: rt_sigreturn rt_sigprocmask rt_sigaction rt_sigtimedwait sigaltstack
+allow: gettid getpid getppid getuid geteuid getgid getegid getcpu getrusage sysinfo uname getrandom
+allow: sched_getaffinity sched_getparam sched_getscheduler
+# The processor that the calling thread runs on: at its start a server compares the clocks of all.
+allow: sched_setaffinity if low(a0) == 0
 
 # ---- The broker: the network of the guests, with the operator's secrets ------------------------------------------------------------
 
@@ -349,7 +386,8 @@ allow: mprotect if low(a2) & PROT_EXEC == 0
 refuse EACCES: mprotect
 allow: munmap madvise mremap brk
 refuse ENOSYS: membarrier
-allow: clone if low(a0) & CLONE_THREAD != 0
+allow: clone if low(a0) & CLONE_THREAD != 0 and low(a0) & NAMESPACES == 0
+refuse EPERM: clone if low(a0) & CLONE_THREAD != 0
 refuse ENOSYS: clone3
 allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall
 allow: sched_getaffinity if low(a0) == 0
@@ -371,5 +409,28 @@ elsewhere output: of `snowglob run`, which has no server
 elsewhere heap: ends before there is a filter, and whoever installs one looks that no other thread runs
 elsewhere zygote: native.rs `lasting` makes it where not a main thread asks first for a process (tests, programs around the kernel); a server asks on its main thread. If one had it, prove.py would stop at it
 
+# ---- The launcher of the broker ------------------------------------------------------------------------------------------------------
+# It hears single bytes from the server and starts the broker, which lives under this filter and its own. As with the starter of the image
+# helpers, what has no condition here is what a broker does before that one is up.
+
 role launcher: launcher exe
-open: it starts the broker as a user of its own and hears only single bytes from the server
+otherwise kill
+allow: clone if low(a0) & NAMESPACES == 0
+refuse EPERM: clone
+allow: kill if low(a1) == SIGKILL
+allow: fork execve setpgid wait4 waitid tgkill
+# As root, until it is its own user.
+allow: chown lchown fchownat chdir setgroups setresgid setresuid
+allow: landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp prctl prlimit64 capget capset setpriority
+allow: mmap mprotect munmap madvise mremap brk memfd_create mincore msync
+refuse ENOSYS: membarrier clone3
+allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
+allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek fcntl ioctl
+allow: socket socketpair bind listen connect getsockname getpeername getsockopt setsockopt
+allow: openat open mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
+allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
+allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl
+allow: clock_gettime clock_getres clock_nanosleep nanosleep gettimeofday time setitimer
+allow: rt_sigreturn rt_sigprocmask rt_sigaction rt_sigtimedwait sigaltstack
+allow: gettid getpid getppid getuid geteuid getgid getegid getcpu getrusage sysinfo uname getrandom
+allow: sched_getaffinity sched_getparam sched_getscheduler

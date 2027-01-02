@@ -163,6 +163,95 @@ const PROCESS_ARCH: &[c_long] =
 const GUEST_ARCH: &[c_long] = &[];
 #[cfg(target_arch = "aarch64")]
 const PROCESS_ARCH: &[c_long] = &[];
+/// What the C library's loader and a process of ours do before their own filter is up: map libraries, set limits, give up capabilities
+/// (neither of the two calls for those can give any), put up Landlock and then the filter. Plain, without the conditions on arguments that
+/// the filters of these processes put on the same calls: the inner filter decides there, and filters only ever narrow.
+const BEFORE: &[c_long] = &[
+    SYS_mmap,
+    SYS_mprotect,
+    SYS_prctl,
+    SYS_prlimit64,
+    SYS_landlock_create_ruleset,
+    SYS_landlock_add_rule,
+    SYS_landlock_restrict_self,
+    SYS_socket,
+    SYS_socketpair,
+    SYS_fcntl,
+    SYS_ioctl,
+    SYS_getsockopt,
+    SYS_setsockopt,
+    SYS_tgkill,
+    SYS_clock_gettime,
+    SYS_clock_getres,
+    SYS_clock_nanosleep,
+    SYS_sched_getaffinity,
+    SYS_setpriority,
+    SYS_sched_getparam,
+    SYS_sched_getscheduler,
+    SYS_mincore,
+    SYS_msync,
+    SYS_capget,
+    SYS_capset,
+];
+/// Starting a program: a copy of this process, a group of its own, the program, and the end of it. `clone` and `kill` have rules.
+const START: &[c_long] = &[SYS_setpgid, SYS_execve, SYS_wait4, SYS_waitid];
+/// What a broker does as root, before it becomes its own user: give that one its directory, go there, and change.
+const BROKER: &[c_long] = &[SYS_fchownat, SYS_chdir, SYS_setgroups, SYS_setresgid, SYS_setresuid];
+/// What else a server does before its filter is up, and its parent of confined processes for good (dome/stub/stub.c, `fence`).
+const SERVERS: &[c_long] = &[SYS_fchmod, SYS_fchmodat, SYS_close_range, SYS_execveat, SYS_pidfd_send_signal];
+#[cfg(target_arch = "x86_64")]
+const START_ARCH: &[c_long] = &[SYS_fork];
+#[cfg(target_arch = "x86_64")]
+const BROKER_ARCH: &[c_long] = &[SYS_chown, SYS_lchown];
+/// By `getpgrp`, `getuid` and `getppid`, which the lists above have, a confined process stops for its kernel (dome/stub/abi.h). An error
+/// here would win over that.
+#[cfg(target_arch = "x86_64")]
+const SERVERS_ARCH: &[c_long] = &[SYS_chmod, SYS_getpgrp];
+#[cfg(target_arch = "aarch64")]
+const START_ARCH: &[c_long] = &[];
+#[cfg(target_arch = "aarch64")]
+const BROKER_ARCH: &[c_long] = &[];
+#[cfg(target_arch = "aarch64")]
+const SERVERS_ARCH: &[c_long] = &[];
+/// What `clone` is asked for in a namespace of its own, where a process would have every capability.
+const NAMESPACES: u32 = (CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET) as u32;
+/// Processes and threads, and none in a namespace of its own.
+const CLONES: [sock_filter; 4] = [load(arg(0)), has(NAMESPACES, 0, 1), ret(errno(EPERM)), ret(ALLOW)];
+/// Threads alone, and of a namespace as above: a thread can ask for one of some kinds as well.
+pub(crate) const THREADS: [sock_filter; 6] =
+    [load(arg(0)), has(CLONE_THREAD as u32, 1, 0), ret(KILL), has(NAMESPACES, 0, 1), ret(errno(EPERM)), ret(ALLOW)];
+/// Of the processes that start others: what all calls are that one of theirs needs until its own filter is up.
+fn starts() -> impl Iterator<Item = c_long> {
+    let lists = [START, START_ARCH, BEFORE, GUEST, GUEST_ARCH, PROCESS, PROCESS_ARCH, SERVER, NATIVE].into_iter().flatten().copied();
+    lists.chain(REFUSED.iter().chain(REFUSED_ARCH).map(|(nr, _)| *nr))
+}
+/// The filter of the launcher of the broker, which lives under it with a narrower one of its own. What is not named ends the process.
+fn launcher_filter() -> io::Result<()> {
+    let mut f = Filter::default();
+    f.on(SYS_clone, &CLONES);
+    f.only(SYS_kill, 1, [SIGKILL as u32], KILL);
+    f.refuse(&[(SYS_membarrier, ENOSYS), (SYS_clone3, ENOSYS)]);
+    let mut lists = [BROKER, BROKER_ARCH, crate::broker::ALLOWED, crate::broker::ALLOWED_ARCH].into_iter().flatten().copied();
+    once(starts().chain(&mut lists)).for_each(|nr| f.allow(&[nr]));
+    f.install()
+}
+fn once(calls: impl Iterator<Item = c_long>) -> impl Iterator<Item = c_long> {
+    calls.collect::<std::collections::BTreeSet<_>>().into_iter()
+}
+/// The filter of the starter of servers. All that serves a tenant lives under it, from a server before its own walls to the guests' code,
+/// so what is not named gets an error and ends nobody: of what the confined processes ask, their own filter makes a signal, which wins.
+fn servers_filter() -> io::Result<()> {
+    let mut f = Outer::default();
+    f.on(SYS_clone, &CLONES);
+    f.on(SYS_kill, &[load(arg(1)), is(SIGKILL as u32, 1, 0), is(SIGTERM as u32, 0, 1), ret(ALLOW), ret(errno(EPERM))]);
+    f.on(SYS_membarrier, &[ret(errno(ENOSYS))]);
+    // At its start a server has a thread on each processor to compare their clocks, and gives guests that of the processor if they agree:
+    // without this it works, and a guest stops for every look at the clock. Of the calling thread only.
+    f.only(SYS_sched_setaffinity, 0, [0], errno(ENOSYS));
+    starts().chain([BROKER, BROKER_ARCH, SERVERS, SERVERS_ARCH].into_iter().flatten().copied()).for_each(|nr| f.allow(&[nr]));
+    [crate::broker::ALLOWED, crate::broker::ALLOWED_ARCH].iter().for_each(|l| f.allow(l));
+    f.install(errno(ENOSYS))
+}
 /// What threads that run guests need for the native engine: to start confined processes through their parent. They let
 /// them go on with the calls in `NATIVE_IOCTL`, and interrupt and end them by writing to pipes.
 const NATIVE: &[c_long] = &[SYS_recvmsg];
@@ -234,7 +323,7 @@ fn install(lists: &[&[c_long]], maps: Maps, own: bool) -> io::Result<()> {
         // Of no use to the process; but its threads are to get an error for the first two (`REFUSED`), and the stricter filter wins.
         // Threads, not processes, and no namespaces. The flags of clone3 cannot be seen from here; without it libraries use clone.
         f.refuse(&[(SYS_mincore, ENOMEM), (SYS_msync, EPERM), (SYS_clone3, ENOSYS)]);
-        f.on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 1, 0), ret(KILL), ret(ALLOW)]);
+        f.on(SYS_clone, &THREADS);
         // No Unix sockets that could be connected to a name: other daemons listen there, and one of them may start containers. A
         // pair of streams stays connected to each other. Nothing here changes the rights of files either; Landlock sees neither.
         // The C library does without netlink, by which it would ask for our addresses, and through which much else can be asked.
@@ -330,16 +419,31 @@ pub enum Role {
     Server,
     /// Hands connections to servers.
     Front,
-    /// Starts servers. It gets file rules only, because servers inherit what it
-    /// has: confined processes of the native engine cannot live under a filter that kills. It reads from the front only.
+    /// Starts servers, which inherit what it has. So its filter is what all of them need, and refuses the rest with an error: confined
+    /// processes of the native engine cannot live under a filter that kills. It reads from the front only, and keeps its capabilities:
+    /// servers need them to give their broker a user of its own.
     Starter,
+    /// Starts the broker, and another one if that ends; `user`: as a user of its own, which only root can give it.
+    Launcher {
+        user: bool,
+    },
     /// Starts image helpers (`pull`). File rules here, and no capability; it installs a filter of its own afterwards, which is
     /// what its helpers need until theirs is up, and starting them.
     Helpers,
 }
 /// Of a server that root started. It is still the owner of root's files, but the filter knows no call that changes their rights, and
-/// Landlock keeps it from opening them. The starter keeps what it has: servers need it to give their broker a user of its own.
+/// Landlock keeps it from opening them.
 pub(crate) fn no_capabilities() -> io::Result<()> {
+    only_capabilities(0, 0)
+}
+/// Of the launcher of a broker that gets a user of its own: to give that one its directory (CAP_CHOWN), to read the operator's rules and
+/// keys, whoever's they are, and what the broker before wrote (CAP_DAC_READ_SEARCH), to become that user (CAP_SETGID, CAP_SETUID), and to
+/// end a process of that user (CAP_KILL), which is all that the launcher does with them itself.
+const LAUNCHER_KEEPS: u64 = 1 | 1 << 2 | LAUNCHER_USES | 1 << 6 | 1 << 7;
+const LAUNCHER_USES: u64 = 1 << 5;
+/// Give up every capability but `kept`, for good and for what is started, and of those have only `used` at work here. A program that root
+/// starts has all of `kept` at work.
+fn only_capabilities(kept: u64, used: u64) -> io::Result<()> {
     // The structures of version 3: a header of version and process, and twice 32 bits of effective, permitted and inheritable.
     let (head, mut data) = ([0x2008_0522u32, 0], [0u32; 6]);
     // SAFETY: both live across the calls and have the size of this version.
@@ -355,15 +459,18 @@ pub(crate) fn no_capabilities() -> io::Result<()> {
         // that bounds what could come is empty. Only who may change these can; for others `no_new_privs` has to do.
         const SETPCAP: u32 = 1 << 8;
         if data[0] & SETPCAP != 0 {
-            // NOROOT, NO_SETUID_FIXUP, no KEEP_CAPS, NO_CAP_AMBIENT_RAISE, each locked.
-            const BITS: c_ulong = 0b1110_1111;
-            let bound = (0..64).take_while(|c| prctl(PR_CAPBSET_READ, *c as c_ulong, 0, 0, 0) >= 0);
-            if bound.map(|c| prctl(PR_CAPBSET_DROP, c as c_ulong, 0, 0, 0)).any(|r| r != 0) || prctl(PR_SET_SECUREBITS, BITS, 0, 0, 0) != 0
+            // NOROOT, NO_SETUID_FIXUP, no KEEP_CAPS, NO_CAP_AMBIENT_RAISE, each locked. Who starts something that is to have capabilities
+            // as root and to lose them with that user goes without the first two.
+            let bits: c_ulong = if kept == 0 { 0b1110_1111 } else { 0b1110_1010 };
+            let bound = (0..64).take_while(|c| prctl(PR_CAPBSET_READ, *c as c_ulong, 0, 0, 0) >= 0).filter(|c| kept >> c & 1 == 0);
+            if bound.map(|c| prctl(PR_CAPBSET_DROP, c as c_ulong, 0, 0, 0)).any(|r| r != 0) || prctl(PR_SET_SECUREBITS, bits, 0, 0, 0) != 0
             {
                 return Err(io::Error::last_os_error());
             }
         }
-        if syscall(SYS_capset, head.as_ptr(), [0u32; 6].as_ptr()) != 0 {
+        let may = (data[1] as u64 | (data[4] as u64) << 32) & kept;
+        let data = [(may & used) as u32, may as u32, 0, ((may & used) >> 32) as u32, (may >> 32) as u32, 0];
+        if syscall(SYS_capset, head.as_ptr(), data.as_ptr()) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -515,7 +622,7 @@ static NOTE_START: extern "C" fn() = note_start;
 pub fn host_files(role: Role) -> Vec<&'static Path> {
     let of_proc: &[&str] = match role {
         // A rule for `/proc/self` would be one for the starter's own number, and what it starts has others.
-        Role::Starter | Role::Helpers => &["/proc"],
+        Role::Starter | Role::Launcher { .. } | Role::Helpers => &["/proc"],
         _ => &["/proc/self", "/proc/sys", "/proc/meminfo", "/proc/stat", "/proc/cpuinfo", "/proc/loadavg"],
     };
     let rest: &[&str] = &["/etc", "/usr", "/lib", "/lib64", "/sys", "/dev/null", "/run/systemd/resolve"];
@@ -555,16 +662,24 @@ pub fn process_and(role: Role, writable: &[&Path], readable: &[&Path], run: &[&P
     files.extend(run.iter().map(|p| (*p, READ | EXECUTE)));
     // Servers listen at ports and reach some, for services and images. Who only hands on connections that come to it does neither.
     let front = role == Role::Front;
-    let ll = Lock { files: Some(&files), listen: front, connect: front, others: false }.close()? > 0;
+    // Who starts others has their signals, and its own, for them alone (from Landlock 6 on; its filter knows `kill`). A server and the front
+    // have that from `only_our_own`, which the parent of the confined processes needs as well.
+    let starter = matches!(role, Role::Starter | Role::Launcher { .. } | Role::Helpers);
+    let ll = Lock { files: Some(&files), listen: front, connect: front, others: starter }.close()? > 0;
     // The starter of image helpers gives up root after its rules, which it can open only as root where the data directory lies
     // in one that others may not enter (`pull::starter`).
-    if role != Role::Starter && role != Role::Helpers {
-        no_capabilities()?;
+    match role {
+        Role::Starter | Role::Helpers => {}
+        // SAFETY: a plain query.
+        Role::Launcher { user: true } if unsafe { geteuid() } == 0 => only_capabilities(LAUNCHER_KEEPS, LAUNCHER_USES)?,
+        _ => no_capabilities()?,
     }
     match role {
         Role::Server => install(&[GUEST, PROCESS, SERVER, GUEST_ARCH, PROCESS_ARCH], Maps::Files, true)?,
         Role::Front => install(&[GUEST, PROCESS, GUEST_ARCH, PROCESS_ARCH], Maps::Files, false)?,
-        Role::Starter | Role::Helpers => {}
+        Role::Starter => servers_filter()?,
+        Role::Launcher { .. } => launcher_filter()?,
+        Role::Helpers => {}
     }
     ON.store(true, Relaxed);
     Ok(ll)
@@ -694,21 +809,11 @@ pub mod pull {
     /// filter decides there, and filters only ever narrow. What is not named ends the process.
     fn starter_filter() -> io::Result<()> {
         let mut f = Filter::default();
-        // Starting one: a copy of this process, a group of its own, the signal for when we end, the link on 3, the program.
-        #[cfg(target_arch = "x86_64")]
-        f.allow(&[SYS_fork]);
-        f.allow(&[SYS_clone, SYS_setpgid, SYS_execve, SYS_wait4, SYS_waitid, SYS_kill]);
-        // What the C library's loader and the helper do before their filter: map the program's libraries, set limits, put up
-        // Landlock and then the filter.
-        f.allow(&[SYS_mmap, SYS_mprotect, SYS_prctl, SYS_prlimit64, SYS_landlock_create_ruleset, SYS_landlock_add_rule]);
-        f.allow(&[SYS_landlock_restrict_self, SYS_socket, SYS_socketpair, SYS_fcntl, SYS_ioctl, SYS_getsockopt, SYS_setsockopt]);
-        f.allow(&[SYS_tgkill, SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep, SYS_sched_getaffinity, SYS_setpriority]);
-        f.allow(&[SYS_sched_getparam, SYS_sched_getscheduler, SYS_mincore, SYS_msync]);
-        // The helper looks whether it holds capabilities, and gives up what it holds: neither call can give any.
-        f.allow(&[SYS_capget, SYS_capset]);
+        // Starting one is a copy of this process, a group of its own, the signal for when we end, the link on 3, the program; and ending it.
+        f.on(SYS_clone, &CLONES);
+        f.only(SYS_kill, 1, [SIGKILL as u32], KILL);
         f.refuse(&[(SYS_membarrier, ENOSYS), (SYS_clone3, ENOSYS)]);
-        [GUEST, PROCESS, SERVER, GUEST_ARCH, PROCESS_ARCH, NATIVE].iter().for_each(|l| f.allow(l));
-        REFUSED.iter().chain(REFUSED_ARCH).for_each(|(nr, _)| f.allow(&[*nr]));
+        once(starts()).for_each(|nr| f.allow(&[nr]));
         f.install()
     }
 
@@ -2212,6 +2317,151 @@ mod tests {
             }
             assert_eq!(confined, 0, "1: another process, 2: its socket, 4: not even our own child");
         }
+    }
+    /// Who starts others starts them and ends them, and has no other way to a process that isn't its own. The starter of servers answers with
+    /// an error, since what it starts lives under its filter; the other two are ended.
+    #[test]
+    fn who_starts_others_does_nothing_else() {
+        if !alone_here("who_starts_others_does_nothing_else") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("snowglob-starters-{}", std::process::id()));
+        let unpack = dir.join("unpack");
+        std::fs::create_dir_all(&unpack).unwrap();
+        // SAFETY: a plain query.
+        let (me, root) = (unsafe { getpid() }, unsafe { geteuid() } == 0);
+        let all = [Path::new("/")];
+        let image = || {
+            process_and(Role::Helpers, &[&unpack], &[], &all).unwrap();
+            _ = pull::confine_starter(&unpack, Path::new("/bin/true"), me).unwrap();
+        };
+        let (start, launch) = (
+            || _ = process_and(Role::Starter, &[], &[], &all).unwrap(),
+            || _ = process_and(Role::Launcher { user: false }, &[], &[], &all).unwrap(),
+        );
+        let walls: [(&str, i32, &dyn Fn()); 3] =
+            [("starter", -ENOSYS, &start), ("launcher", SIGSYS, &launch), ("image starter", SIGSYS, &image)];
+        // SAFETY: plain calls, on children of this test; what would change something gets arguments that are none.
+        unsafe {
+            // Not `fork`: musl makes it with a call that a filter may not know.
+            let sleeper = || {
+                let parent = getpid();
+                match syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0) as pid_t {
+                    0 => {
+                        prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+                        // Its parent may have been gone before that.
+                        while getppid() == parent {
+                            sleep(1);
+                        }
+                        _exit(0)
+                    }
+                    p => p,
+                }
+            };
+            let said = |r: c_long| if r < 0 { *__errno_location() } else { 0 };
+            let other_calls: [(&str, c_long, [c_long; 5]); 12] = [
+                ("ptrace", SYS_ptrace, [PTRACE_TRACEME as c_long, 0, 0, 0, 0]),
+                ("process_vm_readv", SYS_process_vm_readv, [me as c_long, 0, 0, 0, 0]),
+                ("pidfd_open", SYS_pidfd_open, [me as c_long, 0, 0, 0, 0]),
+                ("unshare", SYS_unshare, [0; 5]),
+                ("setns", SYS_setns, [-1, 0, 0, 0, 0]),
+                ("mount", SYS_mount, [0; 5]),
+                ("bpf", SYS_bpf, [-1, 0, 0, 0, 0]),
+                ("io_uring_setup", SYS_io_uring_setup, [0; 5]),
+                ("perf_event_open", SYS_perf_event_open, [0; 5]),
+                ("userfaultfd", SYS_userfaultfd, [-1, 0, 0, 0, 0]),
+                ("keyctl", SYS_keyctl, [-1, 0, 0, 0, 0]),
+                ("init_module", SYS_init_module, [0; 5]),
+            ];
+            let mut wrong = vec![];
+            for (who, refused, wall) in walls {
+                let mut try_ = |what: &str, right: &[i32], f: &dyn Fn() -> i32| {
+                    let got = child(|| {
+                        wall();
+                        f()
+                    });
+                    if !right.contains(&got) {
+                        wrong.push(format!("the {who}: {what}: {got}, not {right:?}"));
+                    }
+                };
+                for (what, nr, a) in other_calls {
+                    try_(what, &[refused], &|| said(syscall(nr, a[0], a[1], a[2], a[3], a[4])));
+                }
+                // Where the calling thread runs, for servers, and nobody else's.
+                let mut all: cpu_set_t = std::mem::zeroed();
+                assert_eq!(sched_getaffinity(0, size_of_val(&all), &mut all), 0);
+                let place = |of: pid_t| said(sched_setaffinity(of, size_of_val(&all), &all) as c_long);
+                try_("chooses its own processor", &[if who == "starter" { 0 } else { refused }], &|| place(0));
+                try_("chooses another's processor", &[refused], &|| place(me));
+                // A process of another namespace would have every right in it.
+                for (what, flags) in
+                    [("a user namespace", CLONE_NEWUSER), ("a network of its own", CLONE_NEWNET), ("a mount namespace", CLONE_NEWNS)]
+                {
+                    try_(what, &[-EPERM], &|| match syscall(SYS_clone, flags | SIGCHLD, 0, 0, 0, 0) {
+                        0 => _exit(0),
+                        r => said(r),
+                    });
+                }
+                try_("ends a process of its own", &[0], &|| said(kill(sleeper(), SIGKILL) as c_long));
+                try_("sends one of its own another signal", &[refused, -EPERM], &|| said(kill(sleeper(), SIGUSR1) as c_long));
+                // Somebody else's, of the same user as this starter is then.
+                let other = match fork() {
+                    0 => {
+                        prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+                        if root && who == "image starter" {
+                            setresuid(pull::NOBODY, pull::NOBODY, pull::NOBODY);
+                        }
+                        loop {
+                            pause();
+                        }
+                    }
+                    p => p,
+                };
+                if version().unwrap() >= 6 {
+                    try_("ends a process of somebody else", &[-EPERM], &|| said(kill(other, SIGKILL) as c_long));
+                }
+                kill(other, SIGKILL);
+                crate::testwait::wait_pid(other, "the neighbour of who_starts_others_does_nothing_else", crate::testwait::DEADLINE);
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(wrong.is_empty(), "{wrong:#?}");
+            if version().unwrap() < 6 {
+                crate::not_run::not_run("this host has no scope for signals: that of somebody else's process was not tried");
+            }
+        }
+    }
+    /// The launcher of a server of root has to make a broker another user's, and to end it then. It keeps the capabilities for that, and
+    /// uses only the last of them itself. Without such a user it keeps none.
+    #[test]
+    fn a_launcher_keeps_what_a_broker_of_its_own_user_needs() {
+        if !alone_here("a_launcher_keeps_what_a_broker_of_its_own_user_needs") {
+            return;
+        }
+        // SAFETY: a plain query.
+        if unsafe { geteuid() } != 0 {
+            return crate::not_run::not_run("only root has capabilities to keep");
+        }
+        let caps = || {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap();
+            ["CapPrm:", "CapBnd:", "CapEff:", "CapInh:", "CapAmb:"]
+                .map(|k| u64::from_str_radix(text.lines().find_map(|l| l.strip_prefix(k)).unwrap().trim(), 16).unwrap())
+        };
+        // To be right, each of the two would need a number of its own in an exit status; so they are compared there.
+        let has = |user: bool, want: [u64; 5]| {
+            child(|| {
+                process_and(Role::Launcher { user }, &[], &[Path::new("/")], &[]).unwrap();
+                let got = caps();
+                if got != want {
+                    eprintln!("user {user}: permitted, bounding, effective, inheritable, ambient: {got:x?}, not {want:x?}");
+                }
+                (got != want) as i32
+            })
+        };
+        // CHOWN, DAC_READ_SEARCH, KILL, SETGID and SETUID, as far as this process has them; of those KILL.
+        let (may, bound) = (caps()[0], caps()[1]);
+        let (kept, used) = (0b1110_0101, 1 << 5);
+        assert_eq!(has(true, [may & kept, bound & kept, may & used, 0, 0]), 0, "with a user for brokers");
+        assert_eq!(has(false, [0; 5]), 0, "without");
     }
     /// The other calls that act on a process by its number or memory -- the ones NOT in the back-door test's list and not
     /// a signal that `only_our_own` scopes. None is in any allowlist, so the filter's default (kill) must end a confined
