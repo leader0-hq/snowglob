@@ -236,10 +236,12 @@ impl Slab {
     #[inline]
     #[must_use]
     pub fn decref(&self, i: u32) -> bool {
+        // The control of scripts/miri.sh: whoever gives up the last one doesn't see what the others did before.
+        #[cfg(snowglob_miri_control)]
+        return self.unique(i) || self.rc(i).fetch_sub(1, Relaxed) == 1;
+        #[cfg(not(snowglob_miri_control))]
         // A unique reference cannot race with anyone.
-        // With `snowglob_miri_control`, the control of scripts/miri.sh: whoever gives up the last one doesn't see what the others did before.
-        let how = if cfg!(snowglob_miri_control) { Relaxed } else { AcqRel };
-        self.unique(i) || self.rc(i).fetch_sub(1, how) == 1
+        return self.unique(i) || self.rc(i).fetch_sub(1, AcqRel) == 1;
     }
     #[inline]
     pub fn free(&self, key: Key, i: u32) {

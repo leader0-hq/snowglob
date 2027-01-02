@@ -651,7 +651,7 @@ mod proofs {
         // SAFETY: never used and never closed.
         let guest = Door::new(unsafe { OwnedFd::from_raw_fd(3) }, None);
         ManuallyDrop::new(Lane {
-            guest,
+            door: guest.into(),
             ctl: place::whole(&mut c.0),
             base: abi::CTL_VA + i * abi::CTL_SIZE,
             bell: unsafe { OwnedFd::from_raw_fd(4) },
