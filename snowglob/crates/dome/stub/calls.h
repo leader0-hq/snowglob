@@ -11,7 +11,7 @@ asm("helper:\n mov $" STR(CMD_VA) ",%rbx\n"
     "3: mov %rax,%rdi\n mov %r12,%rsi\n inc %r14\n mov %r14,%rdx\n mov $" STR(NR_FAIL) ",%eax\n syscall\n jmp 1b\n"
     "4: mov $-1,%eax\n syscall\n ud2\n");                 // the filter ends the process for this
 
-static __attribute__((noreturn)) void helper_main(int slot){
+static __attribute__((noreturn)) void helper_main(void){
   int l=listener(NR_HELP,NR_FAIL);if(l<0)give_up();
   // Only this thread keeps the frames (fd 3). The link is of no use any more.
   sendfds(1,l,the_end);sc(__NR_close,6,0,0,0);

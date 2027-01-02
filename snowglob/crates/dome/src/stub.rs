@@ -31,6 +31,47 @@ mod tests {
         crate::testwait::Serial::take("dome-forks", crate::testwait::LOCK_DEADLINE)
     }
 
+    /// The compiler has nothing to say about any build of the stub, with the warnings that build.sh asks for: a build script's output isn't shown
+    /// to anybody, so they are errors here. Each build has a control, a copy of the sources with a function that nobody calls.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_stub_builds_without_a_warning() {
+        const BUILDS: &[(&str, &str)] = &include!("../stub/builds.rs");
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("stub");
+        if !from.join("build.sh").exists() || std::process::Command::new("gcc").arg("--version").output().is_err() {
+            return crate::not_run::not_run("the sources of the stub or gcc are not here");
+        }
+        let all = std::env::temp_dir().join(format!("snowglob-stub-warnings-{}", std::process::id()));
+        for planted in [false, true] {
+            let dir = all.join(planted.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in std::fs::read_dir(&from).unwrap() {
+                let f = f.unwrap();
+                std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+            }
+            if planted {
+                let text = std::fs::read_to_string(dir.join("stub.c")).unwrap();
+                std::fs::write(dir.join("stub.c"), text + "static int nobody_calls_this(void){return 1;}\n").unwrap();
+            }
+            for (name, flags) in BUILDS {
+                let mut c = std::process::Command::new(dir.join("build.sh"));
+                // What a run under a sanitizer adds is not what ships.
+                c.env_remove("SNOWGLOB_STUB_CFLAGS");
+                let o = c.arg(dir.join(name)).arg(format!("{flags} -Werror")).output().unwrap();
+                let said = String::from_utf8_lossy(&o.stderr).into_owned();
+                if planted {
+                    assert!(
+                        !o.status.success() && said.contains("nobody_calls_this"),
+                        "{name}: the planted function was not noticed: {said}"
+                    );
+                } else {
+                    assert!(o.status.success() && said.is_empty(), "{name}: {said}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&all).unwrap();
+    }
+
     /// The worker's second lock besides seccomp (stub/stub.c `wall`): a confined process can open no file, reach no
     /// network, connect to no abstract unix socket outside its domain and signal nothing outside it, with every
     /// capability stripped. The probe build of the stub runs exactly the `wall` the real zygote applies and then tries

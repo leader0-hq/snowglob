@@ -22,6 +22,12 @@
 
 static inline long sc6(long n,long a,long b,long c,long d,long e,long f){register long r10 asm("r10")=d,r8 asm("r8")=e,r9 asm("r9")=f;long r;asm volatile("syscall":"=a"(r):"a"(n),"D"(a),"S"(b),"d"(c),"r"(r10),"r"(r8),"r"(r9):"rcx","r11","memory");return r;}
 #define sc(n,a,b,c,d) sc6(n,(long)(a),(long)(b),(long)(c),(long)(d),0,0)
+// What only the program that runs calls. In the builds for tests nobody does, and that is no mistake there.
+#if defined(SNOWGLOB_PROBE)||defined(SNOWGLOB_MEMSET_PROBE)
+#define ONLY_REAL __attribute__((unused))
+#else
+#define ONLY_REAL
+#endif
 #define DIE(n) sc(__NR_exit_group,n,0,0,0)
 struct ksa{void*h;unsigned long flags;void*rest;unsigned long mask;};
 #define CTL ((struct ctl*)CTL_VA)
@@ -29,7 +35,7 @@ struct ksa{void*h;unsigned long flags;void*rest;unsigned long mask;};
 
 void*memset(void*d,int c,unsigned long n){void*r=d;asm volatile("rep stosb":"+D"(d),"+c"(n):"a"(c):"memory");
 #ifdef SNOWGLOB_MEMSET_CONTROL
-return d;
+(void)r;return d;
 #else
 return r;
 #endif
@@ -91,7 +97,7 @@ static int the_end;
 #include "calls.h"
 static volatile int lanes_sent;
 // What every lane does before it can run guest code; it ends in its first stop.
-static __attribute__((noreturn)) void lane_main(int slot,int i,int lanes){
+static __attribute__((noreturn)) void lane_main(int i,int lanes){
   struct ctl*k=CTL_OF(i);k->pid=sc(__NR_getpid,0,0,0,0);k->tid=sc(__NR_gettid,0,0,0,0);
   stack_t ss={.ss_sp=(void*)((long)k+4096),.ss_flags=0,.ss_size=CTL_SIZE-4096};sc(__NR_sigaltstack,&ss,0,0,0);
   unsigned long none=0;sc(__NR_rt_sigprocmask,2,&none,0,8);
@@ -111,13 +117,13 @@ static __attribute__((noreturn)) void lane_main(int slot,int i,int lanes){
   // First stop. From here on only the kernel process decides what runs.
   sc(9999,0,0,0,0);for(;;)asm volatile("ud2");
 }
-static int the_slot,the_lanes,the_parent;
-__attribute__((used)) void lane_entry(int i){lane_main(the_slot,i,the_lanes);}
+static int the_lanes,the_parent;
+__attribute__((used)) void lane_entry(int i){lane_main(i,the_lanes);}
 // A new thread of this process: `lane` >= 1 is a lane, 0 the helper. It gets a copy of our descriptors, not a share in them (no CLONE_FILES).
 static void thread(int lane,char*top){
   long fl=CLONE_VM|CLONE_FS|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM,r;
-  register long r10 asm("r10")=0,r8 asm("r8")=0,r12 asm("r12")=lane,r13 asm("r13")=the_slot;
-  asm volatile("syscall\n test %%rax,%%rax\n jnz 1f\n test %%r12,%%r12\n jz 2f\n mov %%r12,%%rdi\n call lane_entry\n hlt\n2: mov %%r13,%%rdi\n call helper_entry\n hlt\n1:":"=a"(r):"a"(__NR_clone),"D"(fl),"S"(top),"d"(0),"r"(r10),"r"(r8),"r"(r12),"r"(r13):"rcx","r11","memory");
+  register long r10 asm("r10")=0,r8 asm("r8")=0,r12 asm("r12")=lane;
+  asm volatile("syscall\n test %%rax,%%rax\n jnz 1f\n test %%r12,%%r12\n jz 2f\n mov %%r12,%%rdi\n call lane_entry\n hlt\n2: call helper_entry\n hlt\n1:":"=a"(r):"a"(__NR_clone),"D"(fl),"S"(top),"d"(0),"r"(r10),"r"(r8),"r"(r12):"rcx","r11","memory");
   if(r<0)give_up();
 }
 // If the host runs out of memory, Linux ends the process with the highest score first: one with a guest in it, not the server.
@@ -125,7 +131,7 @@ static void thread(int lane,char*top){
 // will start, before the fence, behind which nobody writes to a file. It is the smallest of them, so it goes last. Without /proc everything
 // stays as it was. One of several tenants (`front.rs`) has 500 with all its processes: then the largest of them all is the one to go, which
 // is the kernel of the tenant that uses the most. Ending guests' processes first would go through all tenants, and gives back no memory by itself.
-static void oom_first(void){
+static ONLY_REAL void oom_first(void){
   char was[8];
   long f=sc(__NR_open,(long)"/proc/self/oom_score_adj",2/*O_RDWR*/,0,0);
   if(f<0)return;
@@ -133,7 +139,7 @@ static void oom_first(void){
   if(n>0&&(n<4||was[0]=='-'))sc(__NR_write,f,(long)"1000",4,0);
   sc(__NR_close,f,0,0,0);
 }
-static __attribute__((noreturn)) void child(int slot,int lanes){
+static ONLY_REAL __attribute__((noreturn)) void child(int slot,int lanes){
   for(int i=0;i<3;i++)sc(__NR_close,i,0,0,0);
   if(sc6(__NR_mmap,CTL_VA,LANES*CTL_SIZE,3,MAP_SHARED|MAP_FIXED,4,(long)slot*LANES*CTL_SIZE)!=CTL_VA)give_up();
   if(sc6(__NR_mmap,CMD_VA,CMD_SIZE,1,MAP_SHARED|MAP_FIXED,5,(long)slot*CMD_SIZE)!=CMD_VA)give_up();
@@ -151,15 +157,15 @@ static __attribute__((noreturn)) void child(int slot,int lanes){
   int sigs[]={SIGSYS,SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGTRAP,SIGURG};
   for(int i=0;i<7;i++)if(sc(__NR_rt_sigaction,sigs[i],sigs[i]==SIGSYS?&y:&a,0,8))give_up();
   static char stacks[LANES][4096] __attribute__((aligned(16)));
-  the_slot=slot;the_lanes=lanes;
+  the_lanes=lanes;
   // Here and not in the helper: each thread gets a copy of the end for reading. Were it the helper's alone, its end would look like that of
   // the whole process, and our kernel would give our place to another machine while a lane may still run.
   the_end=bell(1/*F_OWNER_PID*/,sc(__NR_getpid,0,0,0,0),SIGKILL);
   for(int i=0;i<lanes;i++)thread(i,stacks[i]+sizeof stacks[i]-64);
   while(!*(volatile int*)&CTL->helper_ready)sc(__NR_sched_yield,0,0,0,0);
-  lane_main(slot,0,lanes);
+  lane_main(0,lanes);
 }
-void helper_entry(int slot){helper_main(slot);}
+__attribute__((used)) void helper_entry(void){helper_main();}
 
 // The second lock, besides seccomp: applied once in the zygote before the first clone and inherited by every worker
 // process and thread. It strips every capability and, through a no-rule Landlock ruleset, makes the confined processes
@@ -218,7 +224,7 @@ static void drop_caps(void){
 // EOPNOTSUPP (Landlock built out or disabled) mean "no Landlock". Anything else — EPERM from a seccomp filter around us,
 // ENOMEM, EINVAL — is a surprise we do not run past, because "the server has already checked" is another process at
 // another moment, and a filter that answers EPERM here would otherwise leave the worker unlocked.
-static int wall(void){
+static ONLY_REAL int wall(void){
   // no_new_privs must hold before any seccomp filter installs. As uid 0 the worker still has CAP_SYS_ADMIN here, so the
   // kernel would let the guest filter install even without it, and a setuid or file-capability execve inside the guest
   // could then gain privileges the design means to deny. It is inherited across the clone, so setting it once in the
@@ -256,7 +262,7 @@ static int wall(void){
 // a guest says TRAP again, and the stricter answer counts. In the zygote nobody waits for that signal, so it ends.
 // What it doesn't see: whom F_SETOWN_EX names, since that lies in memory.
 #define THREAD_FLAGS (CLONE_VM|CLONE_FS|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM)
-static void fence(void){
+static ONLY_REAL void fence(void){
   #define YES(n) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,n,0,1),RET(SECCOMP_RET_ALLOW)
   #define LOW(i) BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[i]))
   // If the call is `n`, the `len` instructions behind decide.
@@ -304,7 +310,9 @@ __attribute__((noreturn)) void cmain(void){
 }
 #elif defined(SNOWGLOB_PROBE)
 // With -DSNOWGLOB_FENCED it has the filter of the zygote too. A call that this stops is not made, and counts as error 1000 here.
-static void stopped(int sig,siginfo_t*i,void*c){((ucontext_t*)c)->uc_mcontext.gregs[REG_RAX]=-1000;}
+#ifdef SNOWGLOB_FENCED
+static void stopped(int sig,siginfo_t*i,void*c){(void)sig;(void)i;((ucontext_t*)c)->uc_mcontext.gregs[REG_RAX]=-1000;}
+#endif
 // A build only for tests. In place of the fork-server loop it applies the wall and then tries, from a process that is NOT
 // yet under the tight guest filter, what the wall must stop and three things it does NOT: open a host file, reach TCP,
 // connect to an abstract unix socket, signal the test process (res[0..3], all gated by Landlock), then connect to a
