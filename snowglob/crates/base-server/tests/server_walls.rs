@@ -907,3 +907,72 @@ fn what_the_server_starts_first_is_prepared_as_the_server() {
     assert!(kids.len() >= 2, "the parent of the confined processes and the starter of helpers: {kids:?}");
     assert!(wrong.is_empty(), "started otherwise than the server, which may have {ours:?} descriptors: {wrong:?}");
 }
+
+/// What whoever starts a server has open and forgets to close is open in none of its processes: not a file, and neither a directory, a
+/// device, a pipe nor a socket. With `--multi` the link of a worker to the front is such a descriptor on purpose, and the worker answers by it.
+#[test]
+fn nothing_inherited_stays_open_in_any_process_of_a_server() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    // SAFETY: a plain query.
+    let user: &[&str] = if unsafe { libc::geteuid() } == 0 { &["--network-user", "54321"] } else { &[] };
+    for multi in [false, true] {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-inherited-{}-{multi}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (rules, tool, log) = (dir.join("rules.json"), dir.join("a-file"), dir.join("log"));
+        std::fs::write(&rules, "{}").unwrap();
+        std::fs::write(&tool, "of the operator").unwrap();
+        let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (pipe, _end) = std::io::pipe().unwrap();
+        let (file, directory) = (std::fs::File::open(&tool).unwrap(), std::fs::File::open(&dir).unwrap());
+        let device = std::fs::File::options().write(true).open("/dev/null").unwrap();
+        let strays = [socket.as_raw_fd(), pipe.as_raw_fd(), file.as_raw_fd(), directory.as_raw_fd(), device.as_raw_fd()];
+        // By what they are, not by their numbers, which are taken again. All of /dev/null is one; the streams below have another.
+        let names: Vec<_> = strays[..4].iter().map(|f| std::fs::read_link(format!("/proc/self/fd/{f}")).unwrap()).collect();
+        let port = free_port();
+        let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_snowglob")));
+        c.args(["serve", "--listen", &format!("127.0.0.1:{port}"), "--data", dir.join("data").to_str().unwrap()]);
+        c.args(["--network", rules.to_str().unwrap()]).args(user).args(multi.then_some("--multi"));
+        // SAFETY: only async-signal-safe calls between fork and exec, on descriptors that live until after it.
+        unsafe {
+            c.pre_exec(move || {
+                // High up, out of the way of what the server opens, and not closed by `exec`.
+                match strays.iter().zip(200..).all(|(f, to)| libc::dup2(*f, to) == to) {
+                    true => Ok(()),
+                    false => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        let out = std::fs::File::create(&log).unwrap();
+        let mut server = c.stdin(Stdio::null()).stdout(out.try_clone().unwrap()).stderr(out).process_group(0).spawn().unwrap();
+        let t = Instant::now();
+        while TcpStream::connect(("127.0.0.1", port)).is_err() && t.elapsed() < Duration::from_secs(30) {
+            assert!(server.try_wait().unwrap().is_none(), "--multi {multi}: {}", std::fs::read_to_string(&log).unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let answer = get(port, "/healthz", "");
+        let (mut all, mut wrong) = (vec![server.id()], vec![]);
+        let mut at = 0;
+        while let Some(pid) = all.get(at).copied() {
+            at += 1;
+            all.extend(children::children(pid));
+            for f in std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten() {
+                let to = std::fs::read_link(f.path()).unwrap_or_default();
+                let n: i32 = f.file_name().to_str().unwrap().parse().unwrap();
+                if names.contains(&to) || (200..205).contains(&n) {
+                    let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    wrong.push(format!("{} holds {n}: {}", String::from_utf8_lossy(&args).replace('\0', " "), to.display()));
+                }
+            }
+        }
+        // SAFETY: the group of a child that is not waited for yet.
+        unsafe { libc::kill(-(server.id() as i32), libc::SIGTERM) };
+        server.wait().unwrap();
+        let said = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(all.len() >= 4, "--multi {multi}: the server, its starter, the launcher and the broker at least: {all:?}");
+        assert!(wrong.is_empty(), "--multi {multi}: {wrong:#?}\n{said}");
+        assert!(answer.contains("200"), "--multi {multi}: {answer}\n{said}");
+    }
+}

@@ -663,6 +663,7 @@ server_walls tests/server_walls.rs each_line_of_the_check_reports_its_own_failur
 server_walls tests/server_walls.rs every_thread_is_confined
 server_walls tests/server_walls.rs no_landlock_no_server
 server_walls tests/server_walls.rs no_threads_at_the_start
+server_walls tests/server_walls.rs nothing_inherited_stays_open_in_any_process_of_a_server
 server_walls tests/server_walls.rs tenants_with_one_wall_of_two_are_told
 server_walls tests/server_walls.rs the_check_and_a_server_agree_about_landlock
 server_walls tests/server_walls.rs the_host_is_checked
