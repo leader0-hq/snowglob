@@ -880,6 +880,7 @@ snowglob_dome src/lib.rs sandbox::tests::what_is_refused_ends_nobody
 snowglob_dome src/lib.rs sandbox::tests::what_may_only_be_read_cannot_be_emptied
 snowglob_dome src/lib.rs sandbox::tests::what_was_opened_after_the_start_is_kept
 snowglob_dome src/lib.rs stub::tests::a_worker_cannot_reach_the_host_or_another_tenant
+snowglob_dome src/lib.rs stub::tests::the_stub_builds_without_a_warning
 snowglob_dome src/lib.rs stub::tests::wall_dies_when_landlock_is_refused
 snowglob_dome src/lib.rs testwait::tests::a_lock_held_too_long_names_its_holder
 snowglob_dome src/lib.rs walls::tests::a_file_outside_is_not_emptied

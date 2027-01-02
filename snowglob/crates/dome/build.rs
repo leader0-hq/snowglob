@@ -15,12 +15,6 @@ fn main() {
         }
         assert!(c.status().unwrap().success(), "cannot build the stub ({name})");
     };
-    build("stub.elf", "");
-    // Test-only builds that exercise the worker's second lock (stub/stub.c `wall`): one that applies it and probes
-    // what a confined worker must never do, and a control with the lock left out. Used by the tests in src/stub.rs.
-    build("stub_probe.elf", "-DSNOWGLOB_PROBE");
-    build("stub_probe_nowall.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_NOWALL");
-    build("stub_probe_fence.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_FENCED");
-    build("stub_memset_probe.elf", "-DSNOWGLOB_MEMSET_PROBE");
-    build("stub_memset_probe_control.elf", "-DSNOWGLOB_MEMSET_PROBE -DSNOWGLOB_MEMSET_CONTROL");
+    const BUILDS: [(&str, &str); 6] = include!("stub/builds.rs");
+    BUILDS.iter().for_each(|(name, flags)| build(name, flags));
 }
