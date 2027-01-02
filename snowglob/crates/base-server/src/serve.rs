@@ -156,16 +156,16 @@ pub fn restrict(
     let mut r: Vec<&std::path::Path> = crate::sandbox::host_files(role);
     r.extend(ca.as_deref());
     r.extend(more);
-    // Before the walls go up, shut any descriptor inherited across our start that is a regular file outside our data
-    // directory. Landlock governs only opens made after it, and our allowlist keeps ftruncate/pwrite/fallocate for our own
-    // files, so such an inherited descriptor would otherwise stay writable under both walls. A writable regular file on
+    // Before the walls go up, shut any descriptor inherited across our start that is not of our data directory. Landlock
+    // governs only opens made after it, and our allowlist keeps reading, writing and emptying for what we have open, so an
+    // inherited file, directory, device, socket or pipe would otherwise stay of use under both walls. A writable regular file on
     // 0/1/2 (an operator's `snowglob serve > log`) is reopened append-only, not closed.
     match crate::sandbox::Started::at_start().and_then(|at| crate::sandbox::shut_strays(writable, at)) {
         // A starter is forked from the server or the front with the same descriptors, and that one says the same of them for both (#209):
         // neither has its walls yet, so what one could not reopen the other couldn't either. The starter says only what it closed.
         Ok(s) if matches!(role, crate::sandbox::Role::Helpers | crate::sandbox::Role::Starter) && s.closed == 0 => {}
         Ok(s) if s.closed > 0 || !s.appended.is_empty() || !s.left.is_empty() => eprintln!(
-            "snowglob: before locking, closed {} inherited file descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
+            "snowglob: before locking, closed {} inherited descriptor(s) outside the data directory; reopened append-only {:?}; left {:?}",
             s.closed, s.appended, s.left
         ),
         Ok(_) => {}
@@ -378,13 +378,11 @@ pub fn serve(mut cfg: Cfg, o: Options, make: MakeSlot, kind: Box<dyn Vm>, seed: 
     // `confine` a terminal would look like a pipe and the first keys would never be shown on one.
     use std::io::IsTerminal;
     let stdout_is_terminal = std::io::stdout().is_terminal();
-    // SAFETY: the front passes the link as descriptor 3, and nothing has touched it yet.
-    let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) });
+    // The front passes the link as descriptor 3. It gets a number of our own, which is not among those we were started with (`restrict`
+    // closes them) and which no program that we start gets.
+    // SAFETY: nothing has touched 3 yet; it is closed here.
+    let link = o.worker.is_some().then(|| unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) }.try_clone()).transpose()?;
     if let Some(l) = &link {
-        // SAFETY: a plain call on a descriptor we own. No program that we start may hold it.
-        if unsafe { libc::fcntl(l.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
         let mut tag = [0; crate::front::TAG];
         io::Read::read_exact(&mut &*l, &mut tag)?;
         cfg.tag = String::from_utf8_lossy(&tag).into_owned();

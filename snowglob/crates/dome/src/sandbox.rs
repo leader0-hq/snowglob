@@ -373,7 +373,7 @@ pub(crate) fn no_capabilities() -> io::Result<()> {
 /// What `shut_strays` did, for the start-up log.
 #[derive(Default, Debug)]
 pub struct Strays {
-    /// Regular-file descriptors, inherited from before us and pointing outside our data, that we closed.
+    /// Descriptors of any kind, inherited from before us and not of our data, that we closed.
     pub closed: usize,
     /// Standard streams (0,1,2) that were a writable regular file outside our data (an operator's `snowglob serve > log`)
     /// and that we reopened append-only so a bug cannot overwrite earlier bytes. `ftruncate` still works on them (the
@@ -384,13 +384,14 @@ pub struct Strays {
     pub left: Vec<i32>,
 }
 /// Before the lock: shut every descriptor we did not open ourselves, so one inherited across our start cannot be used to
-/// reach a file the lock means to deny. Landlock governs only opens made *after* `restrict_self`, and our own allowlist
-/// keeps `ftruncate`/`pwrite`/`fallocate` for our data, so a writable descriptor to a file outside the data directory,
-/// handed to us by whoever started us, would otherwise stay fully writable under both walls. We keep 0, 1 and 2, the
-/// descriptors of systemd socket activation (`LISTEN_FDS`), and anything that is not a plain file or that already points
-/// inside a directory the lock will allow (sockets, pipes, the data directory's own files). Everything else that is a
-/// regular file outside those directories we close; and a writable such file *on* 0, 1 or 2 — the ordinary
+/// reach what the lock means to deny: a file, a directory, a device, or whoever is at the other end of a socket or a pipe.
+/// Landlock governs only opens made *after* `restrict_self`, and our own allowlist keeps `ftruncate`/`pwrite`/`fallocate`
+/// for our data, so a writable descriptor to a file outside the data directory, for example, handed to us by whoever
+/// started us, would otherwise stay fully writable under both walls. We keep 0, 1 and 2, the
+/// descriptors of systemd socket activation (`LISTEN_FDS`), and what lies inside a directory the lock will allow (the data
+/// directory's own files). Everything else we close; and a writable regular file *on* 0, 1 or 2 — the ordinary
 /// `snowglob serve > log` — we reopen append-only rather than refuse, because an operator's log is not an attack.
+/// What we were started with on purpose, as a worker with its link to the front, has a number of its own by then (`serve`).
 ///
 /// Only what the process was started with counts as inherited (`Started`, which the server takes from `Started::at_start`):
 /// what it opened itself before the walls (the memory of its guests, a look at the host's memory) is its own, which Rust closes
@@ -414,10 +415,10 @@ pub fn shut_strays(keep: &[&Path], started: &Started) -> io::Result<Strays> {
         if (3..3 + listen).contains(&fd) {
             continue; // Passed to us by systemd's socket activation.
         }
-        // Its kind and, for a regular file, where it points. SAFETY: a valid descriptor number from /proc/self/fd.
+        // Its kind and which it is. SAFETY: a valid descriptor number from /proc/self/fd.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & S_IFMT != S_IFREG {
-            continue; // Gone, or not a plain file: sockets, pipes, directories and devices are left as they are.
+        if unsafe { libc::fstat(fd, &mut st) } != 0 || fd < 3 && st.st_mode & S_IFMT != S_IFREG {
+            continue; // Gone, or a standard stream that is no plain file: a terminal, a pipe or a socket stays as it is.
         }
         if fd >= 3 && !started.had(fd, &st) {
             continue; // Opened by us, after the start: ours.
@@ -469,8 +470,8 @@ fn own_descriptors() -> io::Result<Vec<i32>> {
     }
     Ok(fds)
 }
-/// The regular files that a process had open at one moment: each by its number and by the file it was then, so that a number that
-/// was closed and taken again by another file doesn't count.
+/// What a process had open at one moment: each by its number and by the file, socket or pipe it was then, so that a number that
+/// was closed and taken again by another doesn't count.
 #[derive(Debug, Default)]
 pub struct Started(Vec<(i32, u64, u64)>);
 impl Started {
@@ -480,7 +481,7 @@ impl Started {
         for fd in own_descriptors()? {
             // SAFETY: fstat of a number into a buffer of ours; one that is gone (the directory just read) fails.
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & S_IFMT == S_IFREG {
+            if unsafe { libc::fstat(fd, &mut st) } == 0 {
                 out.push((fd, st.st_dev, st.st_ino));
             }
         }
@@ -2074,6 +2075,8 @@ mod tests {
         // SAFETY: plain system calls on descriptors this process owns, in a child with no other thread.
         unsafe {
             let kept = child(|| {
+                // What this run of the tests was given by others, pipes for example, is not counted below.
+                shut_strays(&[], &Started::now().unwrap()).unwrap();
                 let inherited = libc::open(co.as_ptr(), O_RDWR);
                 let start = Started::now().unwrap();
                 let own = libc::open(co.as_ptr(), O_RDWR);
@@ -2132,16 +2135,44 @@ mod tests {
                 -1,
                 "shut_strays closed a descriptor under the data directory"
             );
-            // 3) A socket is not a regular file, so it is kept whatever it is (a listener, the engine's link).
-            assert_eq!(
-                child(|| {
-                    let s = libc::socket(AF_INET, SOCK_STREAM, 0);
-                    shut_strays(&[&data], &Started::now().unwrap()).unwrap();
-                    (libc::fcntl(s, F_GETFD) >= 0) as i32
-                }),
-                -1,
-                "shut_strays closed a socket"
-            );
+            // 3) The same for every other kind: inherited it is closed. Of our own, opened after the start, it is kept: a listener, the
+            //    engine's link, its bells. So are a directory and a pipe with a name that lie under the data directory.
+            let cd = std::ffi::CString::new(data.to_str().unwrap()).unwrap();
+            let named = std::ffi::CString::new(data.join("named").to_str().unwrap()).unwrap();
+            assert_eq!(libc::mkfifo(named.as_ptr(), 0o600), 0);
+            let pair = |make: &dyn Fn(*mut i32) -> i32| {
+                let mut p = [-1; 2];
+                assert_eq!(make(p.as_mut_ptr()), 0);
+                p[1]
+            };
+            let opened = |p: &std::ffi::CStr, flags: i32| libc::open(p.as_ptr(), flags);
+            let kinds: [(&str, bool, &dyn Fn() -> i32); 11] = [
+                ("a socket", false, &|| libc::socket(AF_INET, SOCK_STREAM, 0)),
+                ("one of a pair of sockets", false, &|| pair(&|p| libc::socketpair(AF_UNIX, SOCK_STREAM, 0, p))),
+                ("a pipe", false, &|| pair(&|p| libc::pipe(p))),
+                ("a directory", false, &|| opened(c"/etc", O_RDONLY | O_DIRECTORY)),
+                ("the name of a directory", false, &|| opened(c"/", O_PATH | O_DIRECTORY)),
+                ("a device", false, &|| opened(c"/dev/null", O_RDWR)),
+                ("a memory file", false, &|| libc::memfd_create(c"stray".as_ptr(), 0)),
+                ("an event", false, &|| libc::eventfd(0, 0)),
+                ("a wait for events", false, &|| libc::epoll_create1(0)),
+                ("the data directory", true, &|| opened(&cd, O_RDONLY | O_DIRECTORY)),
+                ("a named pipe in it", true, &|| opened(&named, O_RDWR)),
+            ];
+            for (what, stays, open) in kinds {
+                let open_after = |inherited: bool| {
+                    child(|| {
+                        let before = if inherited { open() } else { -1 };
+                        let start = Started::now().unwrap();
+                        let fd = if inherited { before } else { open() };
+                        assert!(fd >= 3, "{what}");
+                        shut_strays(&[&data], &start).unwrap();
+                        (libc::fcntl(fd, F_GETFD) >= 0) as i32
+                    })
+                };
+                assert_eq!(open_after(false), -1, "{what} of our own was closed");
+                assert_eq!(open_after(true), -(stays as i32), "{what} that was inherited: 0 is closed, -1 open");
+            }
             // 4) `snowglob serve > log`: a writable regular file on stdout, outside the data directory, is reopened append-only
             //    (not closed), so a bug cannot seek back over the operator's log. ftruncate still works -- see the doc comment.
             assert_eq!(

@@ -336,6 +336,8 @@ fn confine(state: &Path, lax: bool) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
     }
+    // Started before the server shuts what it inherited, so it has that as well, and a broker would have it from here.
+    crate::sandbox::shut_strays(&[state], crate::sandbox::Started::at_start()?)?;
     // The rules may name files with keys anywhere.
     let run = crate::front::ourselves();
     let run: Vec<&Path> = run.iter().map(|p| &**p).collect();

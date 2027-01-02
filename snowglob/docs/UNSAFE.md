@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**517 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**516 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 439 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -269,7 +269,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `Unix::new` | block | `deccb8a1` | zeroes are a valid address; the descriptor is new and owned once | by reading only; exercised by `the_socket_answers_behind_the_walls_and_after_a_crash` |
 | `Unix::listen` | block | `c515be8e` | a socket of ours, with its name | by reading only |
 | `serve` | block | `eda49b9e` | the front passes the link as descriptor 3, and nothing has touched it yet | by reading only |
-| `serve` | block | `686c8926` | a plain call on a descriptor we own. No program that we start may hold it | by reading only |
 
 ## crates/base-server/src/session.rs
 
@@ -429,7 +428,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `no_capabilities` | block | `9a7bf70a` | the header and data structures live across the calls and have the size of this version of `capset` | `a_confined_broker_has_no_capability_and_no_raw_socket` |
 | `shut_strays` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
 | `shut_strays` | block | `5b0889ef` | a descriptor number read from `/proc/self/fd`, a buffer of ours | by reading only; exercised by `inherited_writable_descriptors_are_shut` |
-| `shut_strays` | block | `8b59f0af` | the descriptor is not used again by this process | by reading only; exercised by `inherited_writable_descriptors_are_shut` (it looks at what is shut, not at what must stay open) |
+| `shut_strays` | block | `8b59f0af` | the descriptor is not used again by this process | by reading only; exercised by `inherited_writable_descriptors_are_shut`; what must stay open by `what_was_opened_after_the_start_is_kept` |
 | `shut_strays` | block | `eecef197` | `fcntl(F_GETFL)` on an open descriptor, no pointer | by reading only (nothing to check: no pointer) |
 | `shut_strays` | block | `f1c4158d` | a valid C string, and `dup2` onto a standard stream number that we own | by reading only; exercised by `inherited_writable_descriptors_are_shut` |
 | `Started::now` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
