@@ -911,8 +911,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `crc_hard` | fn | `255cc0b0` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): its one caller, `crc32c`, in `crc_vectors_and_agreement`; Miri's processor has none, and the control `PK_CRCBLIND` calls it without asking |
-| `crc_hard` | fn | `a4d4f0ab` | `#[target_feature(enable = "crc")]` on aarch64 (not a host that snowglob claims): callers check that the processor has it | by reading only |
+| `crc_hard` | fn | `ccc3a8f5` | `#[target_feature(enable = "sse4.2")]`: callers check that the processor has it | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): its one caller, `crc32c`, in `crc_vectors_and_agreement`; Miri's processor has none, and the control `PK_CRCBLIND` calls it without asking |
+| `crc_hard` | fn | `3e875afd` | `#[target_feature(enable = "crc")]` on aarch64 (not a host that snowglob claims): callers check that the processor has it | by reading only |
 | `crc32c` | block | `89b542de` | the feature was just detected (the first: SSE4.2 on x86-64) | under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `crc_vectors_and_agreement`, control `PK_CRCBLIND`, as for `crc_hard` |
 | `crc32c` | block | `89b542de` | the feature was just detected (the second: `crc` on aarch64, not a host that snowglob claims; nothing here builds for it) | by reading only |
 

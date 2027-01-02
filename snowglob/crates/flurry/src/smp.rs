@@ -1249,7 +1249,7 @@ impl<M: System> Smp<M> {
             st.m.each_waiting(&mut |may| {
                 let from = if idle & may != 0 { &mut idle } else { &mut away };
                 let k = *from & may;
-                who |= k & k.wrapping_neg();
+                who |= k.isolate_lowest_one();
                 *from &= !who;
             });
         } else {
@@ -1269,9 +1269,9 @@ impl<M: System> Smp<M> {
             Some((k, at)) if next < at => who |= 1 << k,
             None if next != u64::MAX && who == 0 && st.idle != 0 => {
                 if idle != 0 {
-                    who |= idle & idle.wrapping_neg();
+                    who |= idle.isolate_lowest_one();
                 } else if at_host <= clock() + early || next < st.m.time_base() {
-                    who |= away & away.wrapping_neg();
+                    who |= away.isolate_lowest_one();
                 } else {
                     // A thread that comes only then is late by all that it takes to start it.
                     let at_host = at_host - early;

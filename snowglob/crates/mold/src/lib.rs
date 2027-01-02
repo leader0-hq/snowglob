@@ -410,7 +410,7 @@ fn inflate(b: &Blob, diff_id: &Digest, budget: &AtomicU64, deadline: Option<Inst
         }
         buf.truncate(n);
         budget
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| b.checked_sub(n as u64))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |b| b.checked_sub(n as u64))
             .map_err(|_| Error::Limit("image decompresses to more than allowed".into()))?;
         hash.update(&buf);
         if tx.send(Ok(buf)).is_err() {

@@ -50,7 +50,7 @@ fn overlap(a: IpAddr, a_only: bool, b: IpAddr, b_only: bool) -> bool {
 fn hash(a: SocketAddr, b: SocketAddr) -> u64 {
     let word = |a: SocketAddr| match plain(a.ip()) {
         IpAddr::V4(i) => u32::from(i) as u64,
-        IpAddr::V6(i) => i.octets().chunks_exact(8).fold(0, |h: u64, c| h.rotate_left(7) ^ u64::from_le_bytes(c.try_into().unwrap())),
+        IpAddr::V6(i) => i.octets().as_chunks::<8>().0.iter().fold(0, |h: u64, c| h.rotate_left(7) ^ u64::from_le_bytes(*c)),
     };
     let mut h = 0u64;
     for v in [word(a), a.port() as u64, word(b), b.port() as u64] {

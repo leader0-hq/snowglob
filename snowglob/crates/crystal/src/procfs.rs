@@ -864,8 +864,13 @@ impl K<'_> {
             Addr::Inet(a) => match a.ip() {
                 std::net::IpAddr::V4(i) => format!("{:08X}:{:04X}", u32::from_le_bytes(i.octets()), a.port()),
                 std::net::IpAddr::V6(i) => {
-                    let w: String =
-                        i.octets().chunks_exact(4).map(|w| format!("{:08X}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect();
+                    let w: String = i
+                        .octets()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|w| format!("{:08X}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
+                        .collect();
                     format!("{w}:{:04X}", a.port())
                 }
             },

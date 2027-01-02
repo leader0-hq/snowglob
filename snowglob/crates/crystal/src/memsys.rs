@@ -895,7 +895,7 @@ impl K<'_> {
                     3 => old & !arg as u32,
                     _ => old ^ arg as u32,
                 };
-                let old = self.word(va2)?.fetch_update(SeqCst, SeqCst, |v| Some(f(v))).unwrap_or(0) as i32;
+                let old = self.word(va2)?.try_update(SeqCst, SeqCst, |v| Some(f(v))).unwrap_or(0) as i32;
                 let c = sx(val3 & 0xfff);
                 let hit = match val3 >> 24 & 0xf {
                     0 => old == c,

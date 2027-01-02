@@ -152,7 +152,7 @@ impl K<'_> {
                 }
             };
             match (lv, name) {
-                (1, 1) if fam == UNIX => fds.extend(d.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))),
+                (1, 1) if fam == UNIX => fds.extend(d.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b))),
                 (1, 2) if fam == UNIX => {
                     if d.len() != 12 {
                         return Err(Errno::EINVAL);
@@ -396,7 +396,7 @@ impl K<'_> {
         if !nums.is_empty() {
             c.put(1, 1, &nums);
         }
-        nums.chunks_exact(4).enumerate().map(|(i, n)| (at + i * 4, u32::from_le_bytes([n[0], n[1], n[2], n[3]]))).collect()
+        nums.as_chunks::<4>().0.iter().enumerate().map(|(i, n)| (at + i * 4, u32::from_le_bytes([n[0], n[1], n[2], n[3]]))).collect()
     }
 }
 

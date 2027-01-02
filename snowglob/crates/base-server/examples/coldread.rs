@@ -13,7 +13,7 @@ fn main() {
         let mut v = vec![];
         let t = std::time::Instant::now();
         for i in 0..n / 256 {
-            b.chunks_exact_mut(8).enumerate().for_each(|(k, w)| w.copy_from_slice(&((i * k) as u64).to_le_bytes()));
+            b.as_chunks_mut::<8>().0.iter_mut().enumerate().for_each(|(k, w)| w.copy_from_slice(&((i * k) as u64).to_le_bytes()));
             v.extend(u.put(&b).unwrap());
         }
         let wrote = t.elapsed();

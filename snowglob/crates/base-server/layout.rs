@@ -265,6 +265,9 @@ const SAME: &[(u64, u64)] = &[
     // 2 January 2027: `Machine::encode` and `decode` first ask whether the machine rests, and a machine that is read has a field that is not
     // stored (`driven`).
     (0x0e87_936a_785b_591e, 0xfe0b_4c04_2cc6_7ca7),
+    // 2 January 2027, #227: `fetch_update` became `try_update`, `chunks_exact` became `as_chunks`, and similar renames for rustc 1.100's
+    // new lints; every writer writes the same bytes as before.
+    (0xa037_18d8_26f9_f89a, 0xfe0b_4c04_2cc6_7ca7),
 ];
 /// The name of the layout that is stored now. A change of what is stored gets a new one, here, in the same change. A change that only
 /// writes the same bytes in another way (another name for a variable, a writer moved into a function) keeps it, with an entry in `SAME`,

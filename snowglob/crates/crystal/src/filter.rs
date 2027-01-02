@@ -582,7 +582,7 @@ impl K<'_> {
         }
         let mut b = vec![0u8; len * 8];
         self.get(at, &mut b)?;
-        let p: Prog = b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        let p: Prog = b.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
         if !valid(&p) || self.task().strict {
             return Err(Errno::EINVAL);
         }

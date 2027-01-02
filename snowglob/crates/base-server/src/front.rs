@@ -140,7 +140,7 @@ pub struct Report {
 const REPORT: usize = 32;
 fn report_frame(r: &Report) -> [u8; REPORT] {
     let mut b = [0; REPORT];
-    for (to, n) in b.chunks_exact_mut(8).zip([r.memory, r.needed, r.seq, r.share]) {
+    for (to, n) in b.as_chunks_mut::<8>().0.iter_mut().zip([r.memory, r.needed, r.seq, r.share]) {
         to.copy_from_slice(&n.to_le_bytes());
     }
     b

@@ -50,7 +50,7 @@ fn page(x: u64) -> Page {
     let mut p = [0; PG];
     if x > 0 {
         let mut r = Rng(x);
-        p.chunks_exact_mut(8).for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
+        p.as_chunks_mut::<8>().0.iter_mut().for_each(|c| c.copy_from_slice(&r.next().to_le_bytes()));
     }
     p
 }
@@ -59,7 +59,7 @@ fn meta(tag: u64, v: &[u64]) -> Vec<u8> {
     [tag].iter().chain(v).flat_map(|x| x.to_le_bytes()).collect()
 }
 fn read(m: &[u8]) -> (u64, Vec<u64>) {
-    let v: Vec<u64> = m.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    let v: Vec<u64> = m.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
     (v[0], v[1..].to_vec())
 }
 

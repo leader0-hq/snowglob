@@ -70,7 +70,7 @@ fn parse(fs: &Fs, ino: Ino) -> Result<Elf, Errno> {
         return Err(Errno::ENOEXEC);
     }
     let mut e = Elf { entry: u64_at(&h, 24), phdr: 0, phnum, interp: None, segs: Vec::new(), pie: ty == 3 };
-    for p in ph.chunks_exact(56) {
+    for p in ph.as_chunks::<56>().0.iter() {
         let (off, va, filesz, memsz) = (u64_at(p, 8), u64_at(p, 16), u64_at(p, 32), u64_at(p, 40));
         match u32_at(p, 0) {
             1 if memsz > 0 => {

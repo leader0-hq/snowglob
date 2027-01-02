@@ -199,7 +199,7 @@ pub trait Memory {
         let p = mm_page(self, id, va, Access::Write)?;
         // SAFETY: an exclusive page, and an aligned word in it.
         let w: &AtomicU32 = unsafe { &*p.add((va & 0xfff) as usize).cast() };
-        let old = w.fetch_update(SeqCst, SeqCst, f);
+        let old = w.try_update(SeqCst, SeqCst, f);
         self.charge(id);
         old.map_err(|_| Errno::EAGAIN)
     }

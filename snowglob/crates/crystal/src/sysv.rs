@@ -224,7 +224,9 @@ impl K<'_> {
         let mut b = vec![0u8; n as usize * 6];
         self.get(ops, &mut b)?;
         let ops: Vec<(usize, i32, i16)> = b
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .map(|o| (u16::from_le_bytes([o[0], o[1]]) as usize, i16::from_le_bytes([o[2], o[3]]) as i32, i16::from_le_bytes([o[4], o[5]])))
             .collect();
         if ops.iter().any(|o| o.0 >= len) {
@@ -357,7 +359,7 @@ impl K<'_> {
                 } else {
                     let mut b = vec![0u8; len * 2];
                     self.get(arg, &mut b)?;
-                    b.chunks_exact(2).map(|v| u16::from_le_bytes([v[0], v[1]]) as i32).enumerate().collect()
+                    b.as_chunks::<2>().0.iter().map(|v| u16::from_le_bytes([v[0], v[1]]) as i32).enumerate().collect()
                 };
                 if vals.iter().any(|v| !(0..=SEM_MAX).contains(&v.1)) {
                     return Err(Errno::ERANGE);

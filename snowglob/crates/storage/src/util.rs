@@ -24,17 +24,17 @@ fn crc_soft(mut c: u32, b: &[u8]) -> u32 {
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc_hard(c: u32, b: &[u8]) -> u32 {
     use std::arch::x86_64::*;
-    let mut it = b.chunks_exact(8);
-    let c = it.by_ref().fold(c as u64, |c, w| _mm_crc32_u64(c, u64::from_le_bytes(w.try_into().unwrap())));
-    it.remainder().iter().fold(c as u32, |c, &x| _mm_crc32_u8(c, x))
+    let (chunks, remainder) = b.as_chunks::<8>();
+    let c = chunks.iter().fold(c as u64, |c, w| _mm_crc32_u64(c, u64::from_le_bytes(*w)));
+    remainder.iter().fold(c as u32, |c, &x| _mm_crc32_u8(c, x))
 }
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "crc")]
 unsafe fn crc_hard(c: u32, b: &[u8]) -> u32 {
     use std::arch::aarch64::*;
-    let mut it = b.chunks_exact(8);
-    let c = it.by_ref().fold(c, |c, w| __crc32cd(c, u64::from_le_bytes(w.try_into().unwrap())));
-    it.remainder().iter().fold(c, |c, &x| __crc32cb(c, x))
+    let (chunks, remainder) = b.as_chunks::<8>();
+    let c = chunks.iter().fold(c, |c, w| __crc32cd(c, u64::from_le_bytes(*w)));
+    remainder.iter().fold(c, |c, &x| __crc32cb(c, x))
 }
 /// CRC-32C. `crc32c(crc32c(0, a), b)` is the checksum of `a` followed by `b`.
 pub fn crc32c(crc: u32, b: &[u8]) -> u32 {

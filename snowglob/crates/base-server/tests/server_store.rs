@@ -203,7 +203,7 @@ fn sessions_of_another_processor_wait_unharmed() {
         let sup = d.join("store/SUPER");
         if let Ok(b) = std::fs::read(&sup) {
             let mut b = exe(&b, from, to);
-            for half in b.chunks_exact_mut(4096) {
+            for half in b.as_chunks_mut::<4096>().0.iter_mut() {
                 let end = 56 + u64::from_le_bytes(half[48..56].try_into().unwrap()) as usize;
                 if end < 4000 && end > 56 {
                     let c = crc32c(0, &half[..end]);

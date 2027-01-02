@@ -152,7 +152,7 @@ fn the_console_switch_is_said_and_demo_needs_it() {
 /// is a console; then it is stopped.
 fn start_serve(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
     let data = dir.join("data").to_str().unwrap().to_string();
-    let snowglob = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("snowglob");
+    let snowglob = target_dir().join(if cfg!(debug_assertions) { "debug" } else { "release" }).join("snowglob");
     let log = dir.join("log");
     let mut c = Command::new(&snowglob);
     c.args(["serve", "--data", &data, "--allow-no-landlock"]).args(args);

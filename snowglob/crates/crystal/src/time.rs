@@ -194,7 +194,7 @@ impl K<'_> {
         let all = [0, 0, 16_000_000, 16_000_000, UNSYNC, 2, 1, 500 << 16, now / 1_000_000, now % 1_000_000, 10_000];
         // What lies behind the last field stays as it was.
         t[8..164].fill(0);
-        for (to, v) in t[8..].chunks_exact_mut(8).zip(all) {
+        for (to, v) in t[8..].as_chunks_mut::<8>().0.iter_mut().zip(all) {
             to.copy_from_slice(&v.to_le_bytes());
         }
         self.put(at, &t)?;
