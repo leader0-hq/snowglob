@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The model of the log's writes, checkpoints and recovery (README.md), searched by TLC.
 
-  run.py               no fault: nothing may be violated. Then each planted fault, which must be found.
-  run.py --one K=V ..  one search with these sizes, and its trace, e.g. --one Faults='{"ackbeforeflush"}'
-  run.py --long S      no fault only, in the larger size, at most S seconds
+  run.py               no fault, in each of SEARCHES: nothing may be violated. Then what must be reached, and each planted
+                       fault, which its own invariant must find
+  run.py --quick       the same with the first search only
+  run.py --one K=V ..  one search with these sizes, and its trace, e.g. --one Faults='{"flushagain"}' INV=NoLostAck
+  run.py --long S      no fault, in the larger sizes, at most S seconds each
 
 A search whose model, sizes and TLC are those of an earlier run isn't run again (../proven.py),
 except with --one; --no-cache runs it.
@@ -25,32 +27,57 @@ sys.path.insert(0, str(HERE.parent))
 import proven
 
 TOOLS = Path(os.environ.get("SNOWGLOB_VERIFY_TOOLS") or Path.home() / ".cache/snowglob-verify")
-HOLD = "NoLostAck NoInvented CheckpointSafe WitnessHonest RetireSafe Monotonic"
-SIZES = dict(Rec="{r1, r2}", Seg="{s1, s2}", Session="{a}", Faults="{}", SegSize="2",
-             MaxPos="5")
-# `None` is a Python keyword; it is added to the config below.
-NONE = ("None", "None")
-# A smaller size for the planted faults: each is found fast, and a fault that needs
-# more room than this is named in README.md.
-SMALL = dict(MaxPos="4")
-# Name, what goes wrong, sizes, the invariants of which one must notice.
+HOLD = "NoLostAck Shown NoInvented NoFalseRefusal WitnessHonest Witnessed OneNumber Monotonic"
+ALL = '{"segment", "block", "end", "id"}'
+SIZES = dict(Session="{1}", MaxPos="6", SegSize="2", MaxCrash="1", MaxFail="1", Damages=ALL, Faults="{}")
+# What is searched without a fault: each is the small size but for what it names.
+SEARCHES = [
+    ("one of everything", {}),
+    ("batches in one file, damage", dict(SegSize="6", MaxPos="7", MaxFail="0")),
+    ("two sessions", dict(Session="{1, 2}", Damages="{}")),
+    ("repeated crashes", dict(MaxPos="7", MaxCrash="2", MaxFail="0", Damages="{}")),
+    ("repeated failures", dict(MaxFail="3", Damages="{}")),
+    ("a segment lost between crashes", dict(MaxCrash="2", Damages='{"segment"}')),
+]
+LONG = [
+    ("any damage between crashes", dict(MaxCrash="2")),
+    ("repeated crashes, one place more", dict(MaxPos="8", MaxCrash="2", MaxFail="0", Damages="{}")),
+]
+# What the search must come to, or "nothing violated" says nothing: the invariant says it never does, and must be violated.
+REACHED = [
+    ("NeverRefused", "a start refuses", {}),
+    ("NeverCut", "the log is cut, with something acknowledged", {}),
+    ("NeverKilledSettle", "a start that was cut short is made again", dict(MaxCrash="2")),
+    ("NeverStarted3", "a third start runs", dict(MaxPos="8", MaxCrash="2", MaxFail="0", Damages="{}")),
+    ("NeverRenewed", "a failed segment is replaced under its own name", dict(MaxPos="8", MaxCrash="0", MaxFail="3", Damages="{}")),
+    ("NeverExcused", "damage takes what nothing else tells of (D2.1)", {}),
+]
+# Names in Faults, what goes wrong, sizes, the one invariant that must notice; no other is asked.
 FAULTS = [
-    ("ackbeforeflush", "a record is acknowledged before its flush (wal.rs, `commit`)",
-     {}, "NoLostAck Monotonic"),
-    ("retireearly", "the log is cut before every session's checkpoint covers it "
-     "(wal.rs, `retire`; STORAGE_CONTRACT, F1)", {}, "RetireSafe"),
-    ("witnesslie", "the second witness says more than was durable (wal.rs, `note`)",
-     {}, "WitnessHonest"),
-    ("resumeearly", "a start goes on without writing back what it read (`settle`; "
-     "STORAGE_CONTRACT, C4)", {}, "NoLostAck"),
+    ("ackbeforeflush", "a record is acknowledged before its flush (`flusher`)", {}, "NoLostAck"),
+    ("flushagain", "after a failed flush the same file is flushed again, not a new one written (`insist`)", {}, "NoLostAck"),
+    ("retireearly", "the log is cut before every session's checkpoint covers it (`cut_at`)", {}, "NoLostAck"),
+    ("failedckpt", "a failed checkpoint counts as good, and the log is cut by it (`write_checkpoint`)", {}, "NoLostAck"),
+    ("ckptahead", "a checkpoint gets its name before the log is durable that far (`store_in_order`)", {}, "NoFalseRefusal"),
+    ("resumeearly", "a start goes on without writing back what it read (`settle`)", {}, "NoLostAck"),
+    ("settleflush", "a start only flushes what it read (`settle`)", {}, "NoLostAck"),
+    ("segmentreturns", "the last segment goes on though the new one may come back (`no_segment`)", {}, "NoLostAck"),
+    ("cutunsure", "a segment is deleted though the one before it may come back (`retire`)", dict(MaxFail="2", Damages="{}"), "NoFalseRefusal"),
+    ("beginunsaid", "the log is cut, and wal-end doesn't say that it begins later (`retire`)", {}, "NoFalseRefusal"),
+    ("witnesslie", "wal-end says more than was durable (`note`)", {}, "WitnessHonest"),
+    ("newsegnowitness", "records in a new segment are acknowledged without a witness (`witness`)", {}, "Witnessed"),
+    ("nowitness", "a start ignores wal-end (`read_end`)", {}, "Shown"),
+    ("nomark", "a start ignores the marks behind the damage (`find_mark`)", dict(SegSize="6", MaxFail="0"), "Shown"),
+    ("norefuse", "a start goes on though acknowledged records are missing (`whole`)", {}, "Shown"),
+    ("shortread norefuse", "a start stops too early, and goes on", {}, "Shown"),
+    ("shortread norefuse nowitness", "the same, and it ignores wal-end", {}, "Shown"),
+    ("newnumber", "a log without its number gets a new one, as before #263 (`read_inner`)", {}, "OneNumber"),
 ]
 
 
 def config(sizes, inv):
-    o = SIZES | sizes
-    names = sorted(set(re.findall(r"\b[rsab]\d?\b", " ".join(o.values()))))
-    return "SPECIFICATION Spec\nCONSTANTS\n" + "".join(f"  {k} = {v}\n" for k, v in [*o.items(), NONE, *zip(names, names)]) \
-        + f"CONSTRAINT Small\nCHECK_DEADLOCK FALSE\nINVARIANTS {inv}\n"
+    return "SPECIFICATION Spec\nCONSTANTS\n" + "".join(f"  {k} = {v}\n" for k, v in (SIZES | sizes).items()) \
+        + f"CHECK_DEADLOCK FALSE\nINVARIANTS {inv}\n"
 
 
 @functools.cache
@@ -116,15 +143,24 @@ def main():
         print(found or "nothing found", facts)
         return bool(found)
     bad = 0
+
+    def whole(name, s, limit):
+        found, facts = search(s, HOLD, limit, lambda found: found == "")
+        return say(found == "" or found is None and a[:1] == ["--long"], f"no fault, {name}: {found or ('nothing violated' if found == '' else 'nothing violated so far, NOT COMPLETE')}: {facts}")
+
+    def one(name, inv, s, text, missed):
+        found, facts = search(s, inv, 900, lambda found: found == inv)
+        return say(found == inv, f"{name}, {text}: {(inv if name == 'planted' else 'yes') if found == inv else missed}: {facts}")
+
     if a[:1] == ["--long"]:
-        found, facts = search({}, HOLD, int(a[1]), lambda found: found == "")
-        bad += say(not found, f"the larger size: {found or ('nothing violated' if found == '' else 'nothing violated so far, NOT COMPLETE')}: {facts}")
-        return bad > 0
-    found, facts = search({}, HOLD, 600, lambda found: found == "")
-    bad += say(found == "", f"no fault: {found or 'nothing violated' if found is not None else 'did not end'}: {facts}")
-    for name, what, s, inv in FAULTS:
-        found, facts = search({"Faults": f'{{"{name}"}}'} | SMALL | s, HOLD, 300, lambda found: found in inv.split())
-        bad += say(found in inv.split(), f"planted, {what}: {found or 'NOT NOTICED'}: {facts}")
+        return sum(whole(name, s, int(a[1])) for name, s in LONG) > 0
+    for name, s in SEARCHES[:1] if a == ["--quick"] else SEARCHES:
+        bad += whole(name, s, 3600)
+    for inv, what, s in REACHED:
+        bad += one("reached", inv, s, what, "NEVER")
+    for names, what, s, inv in FAULTS:
+        planted = "{" + ", ".join(f'"{n}"' for n in names.split()) + "}"
+        bad += one("planted", inv, s | {"Faults": planted}, what, "NOT NOTICED")
     return bad > 0
 
 
