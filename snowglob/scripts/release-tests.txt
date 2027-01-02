@@ -719,7 +719,9 @@ snowglob_base_edge src/lib.rs http::tests::survives_noise
 snowglob_base_edge src/lib.rs http::tests::the_front_and_the_worker_read_the_same_request
 snowglob_base_edge src/lib.rs http::tests::the_gate_is_asked_once_for_a_body
 snowglob_base_edge src/lib.rs json::tests::json
+snowglob_base_edge src/lib.rs keys::tests::an_older_file_is_read_and_its_random_characters_are_dropped
 snowglob_base_edge src/lib.rs keys::tests::new_keys_are_unguessable_and_say_whose
+snowglob_base_edge src/lib.rs keys::tests::nothing_random_of_a_secret_is_kept
 snowglob_base_edge src/lib.rs pace::tests::a_reader_at_the_rate_has_none
 snowglob_base_edge src/lib.rs pace::tests::a_reader_below_the_rate_has_a_limited_time
 snowglob_base_edge src/lib.rs pace::tests::nothing_is_saved_up

@@ -18,7 +18,7 @@ const clone = (s) => ({ files: new Map(s.files), cwd: s.cwd });
 const make = (id, template = "default") => { const s = { id, template, state: blank(), branches: new Map(), undo: [], seen: Date.now() }; sessions.set(id, s); return s; };
 const demo = make("agent-42"); demo.state.files.set("notes.txt", "saved by an earlier run\n"); demo.branches.set("before-refactor", blank());
 make("db", "pg");
-let keys = [{ key_id: "k1", prefix: "sg_live_3f9a", label: "laptop", active: true, requests_total: 1204, rate_limit_rps: 25, max_in_flight: 8 }, { key_id: "k0", prefix: "sg_live_b01c", label: "old ci", active: false, requests_total: 88 }];
+let keys = [{ key_id: "k1", prefix: "sg_", label: "laptop", active: true, requests_total: 1204, rate_limit_rps: 25, max_in_flight: 8 }, { key_id: "k0", prefix: "sg_", label: "old ci", active: false, requests_total: 88 }];
 let templates = [{ name: "default", image: null, status: "ready", size_mib: 64, built_in: true }, { name: "pg", image: "postgres:17-alpine", status: "ready", size_mib: 268, built_in: false }];
 let authed = fault !== "signedout", pgAwake = false, pgTimer, burstAt = 0;
 const pg = { port: 5432, tap_port: 15432, bind_addr: "127.0.0.1:15432", label: "postgres", ram_kib: 21440, disk_kib: 40210, wake_count: 17, last_wake_us: 412, last_sleep_us: 95 };
@@ -82,7 +82,7 @@ const server = http.createServer(async (req, res) => {
     if (seg[3] === "keys") {
       if (M === "GET") return send(200, { keys });
       if (M === "DELETE") { const k = keys.find((x) => x.key_id === seg[4]); if (!k) return err(404, "no such key"); k.active = false; return send(200, { ok: true }); }
-      const k = { key_id: `k${Date.now()}`, prefix: "sg_live_c0de", label: body.label, active: true, requests_total: 0, rate_limit_rps: 25, max_in_flight: 8 }; keys = [k, ...keys];
+      const k = { key_id: `k${Date.now()}`, prefix: "sg_", label: body.label, active: true, requests_total: 0, rate_limit_rps: 25, max_in_flight: 8 }; keys = [k, ...keys];
       return send(200, { ...k, api_key: "sg_live_c0de_mock_key_that_opens_nothing" });
     }
     if (seg[3] === "usage") return send(200, { usage: { requests_total: 1292, errors_total: 3, rate_limited_total: 14, avg_summon_us: 5, avg_summon_ns: 5120, avg_exec_us: 2400, avg_wal_us: 310, active_keys: keys.filter((k) => k.active).length } });

@@ -332,7 +332,7 @@ mod tests {
                 let (s, k) = a.add("x", admin, None);
                 let (names, sure) = tenants_in(&s);
                 assert!(names.contains(&t), "{s} of {t}: {names:?}");
-                assert!(k.prefix.len() + 40 == s.len() && (t == "local" || sure || t == "admin"), "{s}");
+                assert!(k.prefix.len() + 48 == s.len() && (t == "local" || sure || t == "admin"), "{s}");
                 assert!(s.starts_with(if admin { "sg_admin_" } else { "sg_" }), "{s}");
                 // A key of before 30 December 2026 has `mote` where a new one has `sg`, and names the same tenant until 1.0.
                 let old = s.replacen("sg", "mote", 1);

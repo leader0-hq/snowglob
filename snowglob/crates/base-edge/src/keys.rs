@@ -1,5 +1,5 @@
 //! The keys of one tenant and what they may do: which key a secret is, and whether a request of it may go now. Keys are 192 random
-//! bits; only their SHA-256 is kept. Nothing here reads or writes a file: the key file is the server's (auth.rs), which gives
+//! bits; only their SHA-256 is kept, and an id that has nothing to do with them. Nothing here reads or writes a file: the key file is the server's (auth.rs), which gives
 //! what it read to `Keys::load` and writes what `Keys::dump` says.
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -20,6 +20,7 @@ pub struct Limits {
 pub struct Key {
     pub id: String,
     pub hash: [u8; 32],
+    /// How its secret begins, up to the random part: what kind of key it is and whose. Which key it is, says `id`.
     pub prefix: String,
     pub label: String,
     pub tenant: String,
@@ -111,6 +112,12 @@ pub fn tenants_in(secret: &str) -> (Vec<&str>, bool) {
     (all, sure)
 }
 
+/// The beginning of a secret, or of what an older key file has of one, without anything of the random part. Files from before
+/// January 2027 have the first 8 characters of that, too.
+fn kind(s: &str) -> &str {
+    &s[..s.rfind('_').map_or(0, |i| i + 1)]
+}
+
 /// A key file has some 300 bytes for each key. A tenant's process writes its own, and the front has its memory for all.
 pub const KEYS_MAX: u64 = 16 << 20;
 
@@ -162,7 +169,7 @@ impl StoredKey {
         Ok(StoredKey {
             id: string("id")?,
             hash,
-            prefix: string("prefix")?,
+            prefix: kind(&string("prefix")?).into(),
             label: string("label")?,
             tenant: string("tenant")?,
             active: boolean("active")?,
@@ -275,7 +282,7 @@ impl Keys {
         let k = Arc::new(Key {
             id: format!("key_{}", hex(&random::<6>())),
             hash: sha256(secret.as_bytes()),
-            prefix: secret[..secret.len() - 40].into(),
+            prefix: kind(&secret).into(),
             label: label.into(),
             tenant: self.tenant.clone(),
             active: AtomicBool::new(true),
@@ -412,6 +419,39 @@ mod tests {
             assert!(random.len() == 48 && random.bytes().all(|c| c.is_ascii_hexdigit()), "{s}");
             assert_eq!(tenants_in(&s).0, ["acme"]);
             assert!(secrets.insert(s) && ids.insert(key.id.clone()));
+        }
+    }
+
+    /// Nothing of a secret's random part is kept: neither in memory, where the lists take it from, nor in the file.
+    #[test]
+    fn nothing_random_of_a_secret_is_kept() {
+        for (tenant, admin) in [("local", false), ("local", true), ("acme", false), ("a_b-c.d", true)] {
+            let k = Keys::new(tenant, limits());
+            let (secret, key) = k.add_with("one", admin, true, None);
+            let (kind, random) = secret.split_at(secret.len() - 48);
+            let kept = k.dump();
+            for at in 0..=random.len() - 8 {
+                assert!(!kept.contains(&random[at..at + 8]), "the file has characters {at} to {} of the random part: {kept}", at + 8);
+            }
+            assert_eq!(key.prefix, kind, "what is shown says whose key it is and no more");
+        }
+    }
+
+    /// Files written before have the first 8 characters of the random part. Such a file is read, its keys go on, and nobody is shown
+    /// them any more; the next time the file is written they are gone from it.
+    #[test]
+    fn an_older_file_is_read_and_its_random_characters_are_dropped() {
+        for (kind, tenant) in [("sg_", "local"), ("mote_admin_", "local"), ("sg_a_b-c.d_", "a_b-c.d")] {
+            let (random, k) = ("0123456789abcdef".repeat(3), Keys::new(tenant, limits()));
+            let secret = format!("{kind}{random}");
+            k.add_with("one", false, true, None);
+            let mut j = J::parse(k.dump().as_bytes()).unwrap();
+            *field(&mut records(&mut j)[0], "sha256") = J::Str(hex(&sha256(secret.as_bytes())));
+            *field(&mut records(&mut j)[0], "prefix") = J::Str(secret[..secret.len() - 40].into());
+            k.load(j.to_string().as_bytes()).unwrap();
+            let key = k.lookup(&secret).expect("the key of an older file is refused");
+            assert_eq!(key.prefix, kind);
+            assert!(!k.dump().contains(&random[..8]), "{}", k.dump());
         }
     }
 

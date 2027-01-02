@@ -31,9 +31,9 @@ async function act(btn, what, fn) {
 async function keys() {
   const { keys: list = [] } = await consoleApi.keys();
   table($("#keys"), ["Key", "Label", "Requests", "Limits", ""], list.map((k) => el("tr", { class: k.active ? null : "gone" },
-    td("Key", code(`${k.prefix}…`)), td("Label", k.label || "unnamed"), td("Requests", count(k.requests_total)),
+    td("Key", code(k.key_id)), td("Label", k.label || "unnamed"), td("Requests", count(k.requests_total)),
     td("Limits", isNum(k.rate_limit_rps) ? `${count(k.rate_limit_rps)}/s, ${count(k.max_in_flight)} at once` : "server default"),
-    td("", k.active ? el("button", { type: "button", class: "btn small", "aria-label": `Revoke ${k.label || k.prefix}`, onclick: (e) => confirmed(e.currentTarget, "Really revoke?", () => act(e.target, "The key was not revoked.", async () => { await consoleApi.revokeKey(k.key_id); if (secret?.key_id === k.key_id) { secret = null; $("#secret").replaceChildren(); } await keys(); })) }, "Revoke") : "revoked"))),
+    td("", k.active ? el("button", { type: "button", class: "btn small", "aria-label": `Revoke ${k.label || k.key_id}`, onclick: (e) => confirmed(e.currentTarget, "Really revoke?", () => act(e.target, "The key was not revoked.", async () => { await consoleApi.revokeKey(k.key_id); if (secret?.key_id === k.key_id) { secret = null; $("#secret").replaceChildren(); } await keys(); })) }, "Revoke") : "revoked"))),
   "No keys yet. Name one above to create it.");
 }
 async function usage() {

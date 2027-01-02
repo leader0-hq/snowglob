@@ -1351,7 +1351,7 @@ fn only_a_key_that_may_manage_signs_in_and_manages() {
 fn an_older_key_keeps_its_rights_until_the_operator_changes_them() {
     let s = Server::new("manage-old", "off");
     let a = Auth::open(Some(&s.dir), "local", LIMITS).unwrap();
-    let old = a.add("old", false, None).0;
+    let (old, its) = a.add("old", false, None);
     a.save().unwrap();
     let file = s.dir.join("keys.json");
     let was = std::fs::read_to_string(&file).unwrap();
@@ -1365,7 +1365,7 @@ fn an_older_key_keeps_its_rights_until_the_operator_changes_them() {
     assert_eq!(c.call("GET", "/api/console/keys", b"").unwrap().0, 200);
     // The operator takes it away.
     let now = std::fs::read_to_string(&file).unwrap();
-    let at = now[..now.find(&old[..old.len() - 40]).unwrap()].rfind('{').unwrap() + 1;
+    let at = now[..now.find(&its.id).unwrap()].rfind('{').unwrap() + 1;
     std::fs::write(&file, format!("{}\"manage\":false,{}", &now[..at], &now[at..])).unwrap();
     std::thread::sleep(Duration::from_millis(2500));
     assert!(sign_in(s.port, &token).is_err_and(|r| r.starts_with("HTTP/1.1 403 ")));
