@@ -973,12 +973,13 @@ impl K<'_> {
             }
             if fam == UNIX {
                 let p = a.unix()?;
-                if self.s(id)?.flag(1, 16) && self.s(id)?.local == Addr::None {
-                    self.name_unix(id)?;
-                }
                 let t = self.find_unix(self.s(id)?.net, &p, ty)?;
                 if !self.may_send(id, t) {
                     return Err(Errno::EPERM);
+                }
+                // Linux looks up the destination before it autobinds (unix_dgram_connect): a refused connect leaves the socket unnamed.
+                if self.s(id)?.flag(1, 16) && self.s(id)?.local == Addr::None {
+                    self.name_unix(id)?;
                 }
                 let s = self.s_mut(id)?;
                 let old = std::mem::replace(&mut s.peer, Peer::Sock(t));
@@ -1793,20 +1794,10 @@ impl K<'_> {
         if ty == SEQPACKET && s.err != 0 {
             return Err(Errno(std::mem::take(&mut s.err)));
         }
-        if self.s(id)?.flag(1, 16) && self.s(id)?.local == Addr::None {
-            self.name_unix(id)?;
-        }
         if len > self.s(id)?.sndbuf() - 32 {
             return Err(Errno::EMSGSIZE);
         }
         self.may_go(id)?;
-        if self.s(id)?.wmem >= self.m.unix_sndbuf(self.s(id)?) {
-            self.m.no_room(id);
-            if nb || self.sock_deadline(timeo)? {
-                return Err(Errno::EAGAIN);
-            }
-            return Err(self.block_on(Chan::SockW(id)));
-        }
         let target = match (&to, self.s(id)?.peer) {
             (None, Peer::Sock(p)) => p,
             (None, Peer::Gone) if ty == SEQPACKET => return Err(Errno::EPIPE),
@@ -1820,6 +1811,17 @@ impl K<'_> {
             (Some(Addr::Unix(p)), _) => self.find_unix(self.s(id)?.net, p, ty)?,
             _ => return Err(Errno::ENOTCONN),
         };
+        // Linux checks for a destination before it autobinds (unix_dgram_sendmsg): a send that fails there leaves the socket unnamed.
+        if self.s(id)?.flag(1, 16) && self.s(id)?.local == Addr::None {
+            self.name_unix(id)?;
+        }
+        if self.s(id)?.wmem >= self.m.unix_sndbuf(self.s(id)?) {
+            self.m.no_room(id);
+            if nb || self.sock_deadline(timeo)? {
+                return Err(Errno::EAGAIN);
+            }
+            return Err(self.block_on(Chan::SockW(id)));
+        }
         if !self.may_send(id, target) {
             return Err(Errno::EPERM);
         }
