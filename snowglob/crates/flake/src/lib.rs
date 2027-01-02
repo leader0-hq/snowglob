@@ -10,6 +10,7 @@
 // Only for Miri, which runs on a nightly compiler: atomic accesses through a raw pointer (`raw::copy`).
 #![cfg_attr(miri, feature(core_intrinsics), allow(internal_features))]
 
+mod addr;
 mod arena;
 #[cfg(feature = "hostile")]
 pub mod book;
@@ -19,6 +20,7 @@ pub mod held;
 mod map;
 pub mod raw;
 mod slab;
+pub use addr::{is_own, own_addresses};
 #[cfg(feature = "hostile")]
 pub use arena::limbo::said_at_rest;
 pub use arena::{arena_base, arena_stats, prefault, resident, Frame, Unread, ARENA_BYTES};

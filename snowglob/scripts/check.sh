@@ -226,7 +226,7 @@ controls() {
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
         front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
-        config::tests::without_merging_the_ranges_it_is_noticed || rc=1
+        config::tests::without_merging_the_ranges_it_is_noticed http::tests::proxy_destinations_are_checked_individually || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
         with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \

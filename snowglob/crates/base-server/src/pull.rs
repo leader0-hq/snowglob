@@ -279,10 +279,14 @@ pub fn fetch(job: Job, bounds: &Bounds, wait: Option<Duration>) -> snowglob_mold
     let mut g = turn(m, deadline).ok_or_else(|| Error::Limit("the time for the pull is over: another image was being fetched".into()))?;
     let control = g.as_mut().ok_or_else(|| Error::Io("the process that starts image helpers is gone".into()))?;
     let (unpack, nonce) = (job.unpack.clone(), job.nonce.clone());
-    // The helper has no environment and may read no file of the host: it trusts what the operator trusts only if we say what.
+    // The helper has no environment and may read no file of the host: it trusts what the operator trusts, and
+    // goes through the operator's proxy, only if we say what.
     let mut job = job;
     if job.req.net.roots.is_none() {
         job.req.net.roots = Some(snowglob_mold::operator_roots());
+    }
+    if job.req.net.proxy.is_none() {
+        job.req.net.proxy = Some(snowglob_mold::operator_proxy());
     }
     let r = one(control, job, bounds, deadline);
     // Nothing of a failed or a killed helper stays behind. On success the image has taken the
@@ -430,6 +434,15 @@ pub fn helper_main() -> i32 {
     if job.req.images.is_some() {
         job.req.images = images.or(job.req.images.take());
     }
+    // The helper's filter refuses netlink, so capture the interface addresses before installing it.
+    let own = match snowglob_flake::own_addresses() {
+        Ok(addresses) => addresses,
+        Err(e) => {
+            let e = snowglob_mold::Error::Io(format!("cannot list this host's addresses: {e}"));
+            snowglob_mold::helper::tell(&e, &mut link);
+            return 1;
+        }
+    };
     let r = &job.req;
     let limits = pull::Limits {
         // The pull gives up by itself at its own deadline; this is the backstop after it.
@@ -453,7 +466,7 @@ pub fn helper_main() -> i32 {
             return 1;
         }
     }
-    snowglob_mold::helper::serve_job(&job, &mut link)
+    snowglob_mold::helper::serve_job_with_own(&job, &mut link, own)
 }
 
 #[cfg(test)]

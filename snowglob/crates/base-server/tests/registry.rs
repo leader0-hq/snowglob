@@ -1,8 +1,8 @@
 //! Images from a registry of one's own. Such a registry is usually on a private address, which the server must not visit
 //! for just anybody (a client could make it ask the host's neighbours), and it wants a login, which nobody should have to
 //! put into a program. So the operator names it once, with `snowglob registry add`.
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -35,35 +35,86 @@ fn image() -> [(String, Vec<u8>); 3] {
 }
 /// A registry with that image as `team/app:1`. Returns its address and the Authorization headers it saw.
 fn registry() -> (String, Arc<Mutex<Vec<String>>>) {
+    registry_over(|s, answer| answer(&mut { s }))
+}
+trait Both: Read + Write {}
+impl<T: Read + Write> Both for T {}
+/// The same, where `over` makes of each connection the stream that is spoken on.
+fn registry_over(over: impl Fn(TcpStream, &dyn Fn(&mut dyn Both)) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let [(_, m), blobs @ ..] = image();
     let mut files = vec![("manifests/1".to_string(), m)];
     files.extend(blobs.map(|(d, b)| (format!("blobs/{d}"), b)));
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let (host, seen) = (l.local_addr().unwrap().to_string(), Arc::new(Mutex::new(vec![])));
     let log = seen.clone();
+    let answer = move |s: &mut dyn Both| {
+        let mut lines = BufReader::new(&mut *s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+        let path = lines.next().and_then(|l| l.split(' ').nth(1).map(String::from)).unwrap_or_default();
+        let auth =
+            lines.filter_map(|l| l.split_once(": ").filter(|h| h.0.eq_ignore_ascii_case("authorization")).map(|h| h.1.to_string())).last();
+        log.lock().unwrap().extend(auth.clone());
+        let found = path.strip_prefix("/v2/team/app/").and_then(|p| files.iter().find(|f| f.0 == p));
+        let (status, more, body) = match found {
+            _ if auth.as_deref() != Some(LOGIN) => (401, "www-authenticate: Basic realm=\"x\"\r\n", &[][..]),
+            Some(f) => (200, "", &f.1[..]),
+            None => (404, "", &[][..]),
+        };
+        let _ = write!(s, "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-length: {}\r\n{more}\r\n", body.len())
+            .and_then(|_| s.write_all(body))
+            .and_then(|_| s.flush());
+    };
+    std::thread::spawn(move || l.incoming().flatten().for_each(|s| over(s, &answer)));
+    (host, seen)
+}
+/// A registry behind TLS for `name`, and its certificate.
+fn registry_with_tls(name: &str) -> (String, Arc<Mutex<Vec<String>>>, String) {
+    use rustls::pki_types::{pem::PemObject, PrivateKeyDer};
+    let c = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(c.signing_key.serialize_pem().as_bytes()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth();
+    let config = Arc::new(config.with_single_cert(vec![c.cert.der().clone()], key).unwrap());
+    let (host, seen) = registry_over(move |s, answer| {
+        let mut s = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), s);
+        answer(&mut s);
+        s.conn.send_close_notify();
+        let _ = s.flush();
+    });
+    (host, seen, c.cert.pem())
+}
+/// A proxy that takes every CONNECT to `to`. Returns its address and the heads of the requests it saw.
+fn proxy(to: String) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (host, seen) = (l.local_addr().unwrap().to_string(), Arc::new(Mutex::new(vec![])));
+    let log = seen.clone();
     std::thread::spawn(move || {
         for mut s in l.incoming().flatten() {
-            let mut lines = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
-            let path = lines.next().and_then(|l| l.split(' ').nth(1).map(String::from)).unwrap_or_default();
-            let auth = lines
-                .filter_map(|l| l.split_once(": ").filter(|h| h.0.eq_ignore_ascii_case("authorization")).map(|h| h.1.to_string()))
-                .last();
-            log.lock().unwrap().extend(auth.clone());
-            let found = path.strip_prefix("/v2/team/app/").and_then(|p| files.iter().find(|f| f.0 == p));
-            let (status, more, body) = match found {
-                _ if auth.as_deref() != Some(LOGIN) => (401, "www-authenticate: Basic realm=\"x\"\r\n", &[][..]),
-                Some(f) => (200, "", &f.1[..]),
-                None => (404, "", &[][..]),
-            };
-            let _ = write!(s, "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-length: {}\r\n{more}\r\n", body.len())
-                .and_then(|_| s.write_all(body));
+            // Byte by byte: what follows the head belongs to the other end.
+            let (mut head, mut b) = (vec![], [0u8; 1]);
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).is_ok_and(|n| n == 1) {
+                head.push(b[0]);
+            }
+            log.lock().unwrap().push(String::from_utf8_lossy(&head).into_owned());
+            let mut there = TcpStream::connect(&to).unwrap();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let (mut from, mut back) = (s.try_clone().unwrap(), there.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut from, &mut there).and_then(|_| there.shutdown(std::net::Shutdown::Write)));
+            std::thread::spawn(move || std::io::copy(&mut back, &mut s).and_then(|_| s.shutdown(std::net::Shutdown::Write)));
         }
     });
     (host, seen)
 }
 fn snowglob(dir: &PathBuf, args: &[&str], input: &str) -> Output {
+    snowglob_with(dir, args, input, &[])
+}
+/// With these in the environment, and no proxy but one of them.
+fn snowglob_with(dir: &PathBuf, args: &[&str], input: &str, env: &[(&str, &str)]) -> Output {
     let mut c = Command::new(SNOWGLOB);
     c.args(args).arg("--data").arg(dir).env_remove("SNOWGLOB_ENGINE").env_remove("SNOWGLOB_DOCKER_MIRROR").env("HOME", dir);
+    for v in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
+        c.env_remove(v).env_remove(v.to_lowercase());
+    }
+    c.envs(env.iter().copied());
     let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // One that refuses its arguments does not read.
     let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
@@ -129,6 +180,44 @@ fn an_image_of_ones_own_through_the_helper() {
     assert!(o.status.success() && text(&o).contains("files"), "{}", text(&o));
     assert!(seen.lock().unwrap().iter().any(|h| h == LOGIN), "the login went with the request: {:?}", seen.lock().unwrap());
     assert_eq!(std::fs::read_dir(dir.join("unpack")).unwrap().count(), 0, "the page file stays");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `HTTPS_PROXY` and `NO_PROXY` of the server hold for its pulls, also where a process of its own fetches the image: that one starts
+/// with no environment, so it knows them only if the server says them. The registry's name is one that nobody can look up: the image
+/// comes through the proxy or not at all.
+#[test]
+fn the_proxy_of_the_server_is_used_by_the_helper() {
+    let dir = place("proxied");
+    let (host, seen, pem) = registry_with_tls("registry.invalid");
+    let (proxy, asked) = proxy(host);
+    let ca = dir.join("ca.pem");
+    std::fs::write(&ca, pem).unwrap();
+    assert!(snowglob(&dir, &["registry", "add", "registry.invalid", "--user", "robot"], "s3cret\n").status.success());
+    let url = format!("http://guest:p%40ss@{proxy}");
+    let url = url.as_str();
+    let pull = |how: &[&str], env: &[(&str, &str)]| {
+        let env = [&[("SSL_CERT_FILE", ca.to_str().unwrap())], env].concat();
+        snowglob_with(&dir, &[&["pull", "registry.invalid/team/app:1"], how].concat(), "", &env)
+    };
+    for how in [&["--helper"][..], &[]] {
+        // The controls: without a proxy, and for a host that the operator takes out, nobody asks it.
+        for env in [&[][..], &[("HTTPS_PROXY", url), ("NO_PROXY", "other.invalid,registry.invalid")]] {
+            let o = pull(how, env);
+            assert!(!o.status.success(), "{how:?} {env:?}: {}", text(&o));
+            assert!(asked.lock().unwrap().is_empty() && seen.lock().unwrap().is_empty(), "{how:?} {env:?}");
+        }
+        let o = pull(how, &[("HTTPS_PROXY", url), ("NO_PROXY", "other.invalid")]);
+        assert!(o.status.success() && text(&o).contains("files"), "{how:?}: {}", text(&o));
+        assert!(!text(&o).contains("p%40ss") && !text(&o).contains("p@ss"), "{}", text(&o));
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        // `guest:p@ss`, and nothing of the login for the registry, which goes through TLS.
+        let login = "proxy-authorization: basic z3vlc3q6cebzcw==";
+        assert!(!asked.is_empty() && asked.iter().all(|h| h.starts_with("CONNECT registry.invalid:443 ")), "{how:?}: {asked:?}");
+        assert!(asked.iter().all(|h| h.to_lowercase().contains(login) && !h.contains(LOGIN)), "{how:?}: {asked:?}");
+        assert!(std::mem::take(&mut *seen.lock().unwrap()).iter().any(|h| h == LOGIN), "{how:?}");
+        std::fs::remove_dir_all(dir.join("blobs")).unwrap();
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

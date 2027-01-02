@@ -125,7 +125,8 @@ Blocked unless the operator permits the range:
 **The host's own addresses**, public ones and all of 127/8 included, are blocked even inside a range of `permit_private`: who opens a network for the guests
 doesn't mean the services on this host, snowglob's own API among them. `permit_host` opens one service by its address and port. An address without a port, one that
 nothing opens (`169.254.169.254` and its like) and the port where snowglob itself listens are errors at the start; the start prints each service that is open.
-What is ours is asked anew for each connection. In a container that is the container's own address: the machine around it counts as any private host, blocked
+What is ours is asked anew for each connection: the addresses of the interfaces, and of the one that is dialled whether the kernel takes it for ours, as it does
+with one that only a route makes ours. In a container that is the container's own address: the machine around it counts as any private host, blocked
 unless a range opens it. A range of `permit_private` inside 127/8 is an error at the start.
 
 IPv4 inside IPv6 (::ffff:0:0/96 and 64:ff9b::/96) is judged as the IPv4 address; other embedded forms are blocked. The NAT64 prefix for local use, 64:ff9b:1::/48, is one that nothing opens, `::/0` included: where its IPv4 address is depends on the

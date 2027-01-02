@@ -37,7 +37,7 @@ mod wire;
 pub use config::fuzz_config;
 pub use config::{read_file, resolve_user, ImageConfig, User};
 pub use error::{Error, Result};
-pub use http::{is_public, operator_roots, NetPolicy};
+pub use http::{is_public, operator_proxy, operator_roots, NetPolicy, ProxySettings};
 pub use local::{Entry as LocalImage, Images, Loaded, PREFIX as LOCAL};
 pub use reference::{Algo, Digest, Reference};
 pub use registry::Auth;
@@ -49,6 +49,7 @@ use serde_json::Value;
 use snowglob_fs::{Fs, Limits};
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -162,13 +163,17 @@ pub fn pull(req: &PullRequest) -> Result<Image> {
 /// The same, with the image's config exactly as the registry sent it. A helper hands those bytes
 /// over, so that the server can hold them to the digest they are named by.
 pub fn pull_raw(req: &PullRequest) -> Result<(Image, Vec<u8>)> {
+    pull_raw_with_own(req, None)
+}
+
+pub(crate) fn pull_raw_with_own(req: &PullRequest, own: Option<Vec<IpAddr>>) -> Result<(Image, Vec<u8>)> {
     if let Some(name) = req.image.strip_prefix(LOCAL) {
         let none = || Error::NotFound("no images were loaded here: there is no data directory".into());
         return Images::new(req.images.as_ref().ok_or_else(none)?).open(name, req).map(|i| (i, Vec::new()));
     }
     let reference = Reference::parse(&req.image)?;
     let cache = Cache { dir: req.cache_dir.clone() };
-    let client = Client::new(&reference, &req.auth, &req.net, req.timeout, cache)?;
+    let client = Client::new(&reference, &req.auth, &req.net, req.timeout, cache, own)?;
     pull_from(req, &client, reference.clone())
 }
 

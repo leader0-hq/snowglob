@@ -26,6 +26,8 @@ const ANSWER: &[u8; 8] = b"sglob-a1";
 /// The certificates a request may carry: a system's store holds about 150, each about 1.5 KiB.
 const MOST_ROOTS: usize = 4096;
 const MOST_ROOT: usize = 16 << 10;
+/// Linux lets one variable of an environment be no longer.
+const MOST_PROXY: usize = 128 << 10;
 // The flags of x86_64, the only target (crates/flurry); other processors give them other numbers.
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!("O_NOFOLLOW, O_NONBLOCK and O_TMPFILE below are the numbers of x86_64");
@@ -63,7 +65,7 @@ impl Job {
         let r = &self.req;
         let mut o = Out::new();
         o.bytes(REQUEST);
-        o.u32(3);
+        o.u32(4);
         o.text(&r.image);
         match &r.auth {
             crate::Auth::Anonymous => o.u8(0),
@@ -98,6 +100,11 @@ impl Job {
             }
             None => o.bool(false),
         }
+        o.bool(n.proxy.is_some());
+        if let Some(p) = &n.proxy {
+            o.opt_text(p.url.as_deref());
+            o.opt_text(p.except.as_deref());
+        }
         o.text(&r.platform);
         o.u64(r.max_bytes);
         o.u64(r.max_unpacked_bytes);
@@ -117,7 +124,7 @@ impl Job {
             return Err(Error::Protocol("the request for an image is not of the expected kind".into()));
         }
         match i.u32()? {
-            3 => {}
+            4 => {}
             v => return Err(Error::Protocol(format!("the request for an image is of version {v}"))),
         }
         let image = i.text(wire::MAX_TEXT)?;
@@ -157,6 +164,10 @@ impl Job {
             }
             false => None,
         };
+        let proxy = match i.bool()? {
+            true => Some(crate::ProxySettings { url: i.opt_text(MOST_PROXY)?, except: i.opt_text(MOST_PROXY)? }),
+            false => None,
+        };
         let platform = i.text(wire::MAX_TEXT)?;
         let (max_bytes, max_unpacked_bytes, max_entries) = (i.u64()?, i.u64()?, i.u64()?);
         let parallel = i.u32()? as usize;
@@ -181,6 +192,7 @@ impl Job {
         req.net.docker_mirror = docker_mirror;
         req.net.private_origins = private_origins;
         req.net.roots = roots;
+        req.net.proxy = proxy;
         req.platform = platform;
         req.max_bytes = max_bytes;
         req.max_unpacked_bytes = max_unpacked_bytes;

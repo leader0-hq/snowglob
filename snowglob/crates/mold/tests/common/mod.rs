@@ -188,6 +188,7 @@ pub fn request(host: &str) -> PullRequest {
         plain_http: true,
         docker_mirror: None,
         roots: None,
+        proxy: None,
         private_origins: vec![],
     };
     r.timeout = Some(std::time::Duration::from_secs(30));

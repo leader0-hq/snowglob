@@ -33,6 +33,14 @@ SETTINGS = {
     "SNOWGLOB_API_KEY": "the key for it",
     "SNOWGLOB_DOCKER_MIRROR": "where images come from",
     "SNOWGLOB_PROXY_GUARDS": "the operator's word that a proxy of theirs refuses private addresses (OPERATING.md): theirs to give",
+    "ALL_PROXY": "the proxy that images are fetched through, as for other programs",
+    "all_proxy": "the same",
+    "HTTPS_PROXY": "the same",
+    "https_proxy": "the same",
+    "HTTP_PROXY": "the same",
+    "http_proxy": "the same",
+    "NO_PROXY": "the hosts that are reached without it",
+    "no_proxy": "the same",
     "SNOWGLOB_DEBUG_TIMEOUTS": "more words about calls that end",
 }
 READS = re.compile(r'\benv::(?:var|var_os)\s*\(\s*"([^"]*)"')

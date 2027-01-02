@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**517 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**518 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 441 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -481,6 +481,13 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
 | `spawn` | block | `e1bf2ea3` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
 
+## crates/flake/src/addr.rs
+
+| Where | Kind | Mark | Invariant | Checked by |
+|---|---|---|---|---|
+| `own_addresses` | block | `9a9035f7` | the list is read only between `getifaddrs` and `freeifaddrs`, and each address as the type its family says | by reading only; exercised by `own_addresses_are_asked`, `a_private_range_does_not_open_this_host` |
+| `leads_here` | block | `3ba3b4f6` | the kernel writes at most `len` bytes, the size of `size`, and the socket is open | by reading only; exercised by `an_address_that_is_ours_by_a_route_is_not_dialled` |
+
 ## crates/flake/src/arena.rs
 
 | Where | Kind | Mark | Invariant | Checked by |
@@ -830,12 +837,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `Fs::freeze_except` | block | `f1b8ec2b` | both frames are of a machine that `may_copy` let through: no guest may write them while they are compared (the `SAFETY` comment stands above, at the first call) | by reading only (the caller's rest); `may_copy` ends a copy, or a read of its pages, made on a thread that works for a running machine: `a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE` |
 | `clear` | block | `74c309ed` | within one page | an `assert!` in `clear` before the copy: `a_piece_across_a_page_is_not_cleared`; the random sequences of `tests/props.rs` (`hostile_arguments`, `epoch_tracks_moved_pages`) cut and punch holes at any offset through it, and stop there when a caller's arithmetic crosses a page (tried once by hand, with `punch_hole` given one byte more) |
 | `clear` | block | `df0f9f5d` | as above, and the page belongs to this map alone | the bound as above; that `own_ptr` gives a page of this map alone, `clone_isolates_writes` in flake (also under Miri, `scripts/miri.sh`), which fails if a write through it reaches the copy it came from |
-
-## crates/net/src/addr.rs
-
-| Where | Kind | Mark | Invariant | Checked by |
-|---|---|---|---|---|
-| `own_addresses` | block | `9a9035f7` | the list is read only between `getifaddrs` and `freeifaddrs`, and each address as the type its family says | by reading only; exercised by `own_addresses_are_asked`, `a_private_range_does_not_open_this_host` |
 
 ## crates/net/src/audit.rs
 
