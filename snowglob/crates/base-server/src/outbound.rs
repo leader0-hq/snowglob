@@ -291,7 +291,7 @@ pub fn main(args: &[String]) -> i32 {
             };
             // SAFETY: standard input is open and nothing else uses it.
             let lax = l == LAUNCH_LAX;
-            if let Err(e) = confine(Path::new(state), lax) {
+            if let Err(e) = confine(Path::new(state), user.is_some(), lax) {
                 eprintln!("snowglob: the launcher of the outbound network cannot confine itself: {e}");
                 return 1;
             }
@@ -329,8 +329,9 @@ impl Starts {
     }
 }
 /// The launcher reads one byte at a time and never looks at it, but it has the rights to become the broker's user and to read
-/// the keys. It gets none beyond those it has, writes below `state` only, and so does all it starts.
-fn confine(state: &Path, lax: bool) -> io::Result<()> {
+/// the keys. Of root's rights it keeps those alone, and none if brokers get no `user` of their own. It writes below `state` only, and so
+/// does all it starts.
+fn confine(state: &Path, user: bool, lax: bool) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     match std::fs::DirBuilder::new().mode(0o700).create(state) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
@@ -339,7 +340,7 @@ fn confine(state: &Path, lax: bool) -> io::Result<()> {
     // The rules may name files with keys anywhere.
     let run = crate::front::ourselves();
     let run: Vec<&Path> = run.iter().map(|p| &**p).collect();
-    if crate::sandbox::process_and(crate::sandbox::Role::Starter, &[state], &[Path::new("/")], &run)? || lax {
+    if crate::sandbox::process_and(crate::sandbox::Role::Launcher { user }, &[state], &[Path::new("/")], &run)? || lax {
         return Ok(());
     }
     Err(io::Error::other("this kernel has no Landlock; --allow-no-landlock accepts that"))
@@ -1030,7 +1031,7 @@ mod tests {
         let st = unsafe {
             let pid = libc::fork();
             if pid == 0 {
-                let ok = confine(&d.join("state"), false).is_ok();
+                let ok = confine(&d.join("state"), false, false).is_ok();
                 let write = |p: &str| std::fs::write(d.join(p), "x").is_ok() as i32;
                 libc::_exit(if ok { write("state/a") | write("b") << 1 | (std::fs::read("/etc/passwd").is_err() as i32) << 2 } else { 99 });
             }

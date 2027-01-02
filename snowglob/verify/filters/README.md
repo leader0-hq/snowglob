@@ -18,7 +18,7 @@ The addresses from which a confined process may stop are found in its code by th
 ## Controls
 
 * **Built into the product** ([planted.patch](planted.patch), by hand): a helper that looks at start and length but not at their sum, filters that forget the architecture (`Filter::default` in crates/dome/src/walls.rs, since the walls were one crate), a stop that is let through from any address. Captured and proven like the real one, all three are found, each with a call that shows it.
-* **`run.sh plant`** (step `filters-planted`): 35 faults in the captured programs, five in the descriptors, two in the names of threads, seven in the translation, two in the list of calls that no filter sees. All are found.
+* **`run.sh plant`** (step `filters-planted`): 41 faults in the captured programs, five in the descriptors, two in the names of threads, seven in the translation, two in the list of calls that no filter sees. All are found.
 * The table is checked as well: a line behind one that always decides is an error.
 
 ## What came out
@@ -48,7 +48,9 @@ The addresses from which a confined process may stop are found in its code by th
 * **What an allowed call does.** For files that is Landlock's part, tested by `nothing_is_done_to_others_by_the_back_door` and its neighbours in `crates/dome/src/sandbox.rs`, by the test of the second lock in `crates/dome/src/stub.rs`; not proven.
 * **Descriptors.** Of the threads of a confined process only the helper holds the memory of its tenant's guests. One that runs guests holds ends of pipes and nothing else, one pipe is held by all threads of the process, no two servers have a file in common, and no two processes a pipe. That is looked at in the captured processes and not proven for others.
 * **Whose the pipes are.** No call that the table allows a server names another process. It ends its confined processes by writing to pipes, and that such a pipe signals the process that made it, and no other, is by reading `bell` in `crates/dome/stub/stub.c` and by a test (`a_worker_that_lies_is_ended_and_nobody_else`).
-* The two processes without a filter: the starter and the launcher of the broker. The table gives the reasons.
+* **What the starter and the launcher of the broker may do besides.** Each has a filter since January 2027, but what starts others needs what
+  these do before their own filters are up, as root where the server is root's: change its user, give a directory to another. The starter
+  keeps root's capabilities for that, and the launcher five of them (`a_launcher_keeps_what_a_broker_of_its_own_user_needs`).
 * **Whom `F_SETOWN_EX` names in the parent of the confined processes**, and which program `seccomp` installs there: both lie in memory, which no filter reads. It has never seen a guest, and Landlock keeps its signals in its own domain from Linux 6.12 on.
 * **An image helper before its own filter.** While it reads the request of the server and puts up its walls it has the starter's filter only. It is captured while it fetches a layer, from a registry in `capture.py` that never finishes one.
 * arm64: other numbers, and `capture.py` doesn't know them.

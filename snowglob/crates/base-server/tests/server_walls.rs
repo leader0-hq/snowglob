@@ -219,6 +219,81 @@ fn rules_of_another_user_stop_the_start_and_say_how_to_give_them_to_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a server of root leaves of root in the processes around it: all have a filter, the launcher of the broker only the capabilities to
+/// make one its own user's and to end it, and the broker none. The starter of servers alone keeps them all, for its servers.
+#[test]
+fn every_process_of_a_server_has_a_filter_and_the_launcher_few_capabilities() {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: a plain query.
+    if unsafe { libc::geteuid() } != 0 {
+        return not_run("only root has capabilities to keep, and can give a broker another user");
+    }
+    let of = |pid: u32, key: &str| {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+    };
+    let caps =
+        |pid: u32| ["CapPrm", "CapBnd", "CapEff", "CapInh", "CapAmb"].map(|k| u64::from_str_radix(&of(pid, k).unwrap_or_default(), 16));
+    let (may, bound) = (caps(std::process::id())[0].clone().unwrap(), caps(std::process::id())[1].clone().unwrap());
+    // CHOWN, DAC_READ_SEARCH, KILL, SETGID and SETUID.
+    let (kept, used) = (0b1110_0101, 1 << 5);
+    fn below(pid: u32, all: &mut Vec<u32>) {
+        all.push(pid);
+        for t in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+            let kids = std::fs::read_to_string(t.path().join("children")).unwrap_or_default();
+            kids.split_whitespace().for_each(|k| below(k.parse().unwrap(), all));
+        }
+    }
+    for multi in [false, true] {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-launcher-{}-{multi}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rules = dir.join("rules.json");
+        std::fs::write(&rules, "{}").unwrap();
+        let port = free_port();
+        let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_snowglob")));
+        c.args(["serve", "--listen", &format!("127.0.0.1:{port}"), "--data", dir.join("data").to_str().unwrap()]);
+        c.args(["--network", rules.to_str().unwrap(), "--network-user", "54321"]).args(multi.then_some("--multi"));
+        let log = std::fs::File::create(dir.join("log")).unwrap();
+        let mut server = c.stdout(log.try_clone().unwrap()).stderr(log).process_group(0).spawn().unwrap();
+        let t = Instant::now();
+        let mut wrong = vec!["nothing was looked at".to_string()];
+        // A process that has only just been started has its walls a moment later.
+        while !wrong.is_empty() && t.elapsed() < Duration::from_secs(30) && server.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+            wrong.clear();
+            let (mut all, mut launchers, mut brokers) = (vec![], 0, 0);
+            below(server.id(), &mut all);
+            for pid in all {
+                let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                let args: Vec<_> = args.split(|b| *b == 0).collect();
+                let who = String::from_utf8_lossy(&args[..args.len().min(3)].join(&b' ')).into_owned();
+                if of(pid, "Seccomp").as_deref() != Some("2") {
+                    wrong.push(format!("process {pid} ({who}) has no filter"));
+                }
+                if args.contains(&&b"net-broker"[..]) {
+                    let launcher = args.contains(&&b"launch"[..]);
+                    *if launcher { &mut launchers } else { &mut brokers } += 1;
+                    let want = if launcher { [may & kept, bound & kept, may & used, 0, 0] } else { [0, bound & kept, 0, 0, 0] };
+                    let (got, user) = (caps(pid).map(|c| c.unwrap_or(u64::MAX)), of(pid, "Uid"));
+                    if got != want || user.as_deref() != Some(if launcher { "0" } else { "54321" }) {
+                        wrong.push(format!("process {pid} ({who}): user {user:?}, permitted, bounding, effective, inheritable, ambient {got:x?}, not {want:x?}"));
+                    }
+                }
+            }
+            if (launchers, brokers) != (1, 1) {
+                wrong.push(format!("{launchers} launchers and {brokers} brokers"));
+            }
+        }
+        // SAFETY: the group of a child that is not waited for yet.
+        unsafe { libc::kill(-(server.id() as i32), libc::SIGTERM) };
+        server.wait().unwrap();
+        let said = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "--multi {multi}: {wrong:#?}\n{said}");
+    }
+}
+
 /// A refused Landlock policy is not the same as a kernel without Landlock: the override may not turn that failure into a start.
 #[test]
 fn a_refused_landlock_policy_stops_even_when_absence_is_allowed() {

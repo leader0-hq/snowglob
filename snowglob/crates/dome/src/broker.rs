@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::walls::*;
 use libc::*;
 
-const ALLOWED: &[c_long] = &[
+pub(crate) const ALLOWED: &[c_long] = &[
     // Bytes, clocks, memory, threads.
     SYS_read,
     SYS_write,
@@ -71,9 +71,9 @@ const ALLOWED: &[c_long] = &[
     SYS_getegid,
 ];
 #[cfg(target_arch = "x86_64")]
-const ALLOWED_ARCH: &[c_long] = &[SYS_poll, SYS_open, SYS_stat, SYS_lstat, SYS_access, SYS_rename, SYS_unlink, SYS_readlink];
+pub(crate) const ALLOWED_ARCH: &[c_long] = &[SYS_poll, SYS_open, SYS_stat, SYS_lstat, SYS_access, SYS_rename, SYS_unlink, SYS_readlink];
 #[cfg(target_arch = "aarch64")]
-const ALLOWED_ARCH: &[c_long] = &[];
+pub(crate) const ALLOWED_ARCH: &[c_long] = &[];
 
 fn filter() -> Filter {
     let mut f = Filter::default();
@@ -92,7 +92,7 @@ fn filter() -> Filter {
     let mut on = |nr, body: &[sock_filter]| f.on(nr, body);
     // Threads, not processes. The flags of clone3 cannot be seen from here; without it libraries use clone.
     on(SYS_clone3, &[ret(errno(ENOSYS))]);
-    on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 0, 1), ret(ALLOW), ret(KILL)]);
+    on(SYS_clone, &crate::sandbox::THREADS);
     // SO_PASSPIDFD and SO_PEERPIDFD: a descriptor of the process at the other end, which is our kernel. Refused as by a host before 6.5.
     on(SYS_setsockopt, &[load(arg(2)), is(76, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);
     on(SYS_getsockopt, &[load(arg(2)), is(77, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);

@@ -68,23 +68,81 @@ impl Filter {
     }
     /// Only these values of argument `n`, else `other`.
     pub fn only(&mut self, nr: c_long, n: u32, values: impl IntoIterator<Item = u32>, other: u32) {
-        let mut b = vec![load(arg(n))];
-        values.into_iter().for_each(|v| b.extend([is(v, 0, 1), ret(ALLOW)]));
-        b.push(ret(other));
-        self.on(nr, &b);
+        self.on(nr, &only(n, values, other));
     }
     /// For this thread, and what it starts, for good.
     pub fn install(mut self) -> io::Result<()> {
         self.0.push(ret(KILL));
-        let prog = sock_fprog { len: self.0.len() as u16, filter: self.0.as_mut_ptr() };
-        // SAFETY: the program outlives the call and its length is right.
-        unsafe {
-            if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_seccomp, 1 as c_long, 0 as c_long, &prog) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
+        put_up(self.0)
     }
+}
+fn put_up(mut program: Vec<sock_filter>) -> io::Result<()> {
+    let prog = sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
+    // SAFETY: the program outlives the call and its length is right.
+    unsafe {
+        if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_seccomp, 1 as c_long, 0 as c_long, &prog) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+/// A filter for a process under whose filter others live that have stricter ones: every call of theirs comes by here, too, so a call is
+/// found by halving the numbers and not by asking for one after the other. `body` decides about one call, as in [`Filter::on`], and what
+/// isn't named gets `otherwise`, as do the calls of another architecture. Of several answers to one call Linux takes the strictest, so an
+/// `otherwise` that ends the process would hold for what a stricter filter only answers with a signal or an error.
+#[derive(Default)]
+pub struct Outer(std::collections::BTreeMap<u32, Vec<sock_filter>>);
+impl Outer {
+    pub fn allow(&mut self, calls: &[c_long]) {
+        calls.iter().for_each(|nr| self.on(*nr, &[ret(ALLOW)]));
+    }
+    /// The first rule for a call decides.
+    pub fn on(&mut self, nr: c_long, body: &[sock_filter]) {
+        self.0.entry(nr as u32).or_insert_with(|| body.to_vec());
+    }
+    /// Only these values of argument `n`, else `other`.
+    pub fn only(&mut self, nr: c_long, n: u32, values: impl IntoIterator<Item = u32>, other: u32) {
+        self.on(nr, &only(n, values, other));
+    }
+    /// For this thread, and what it starts, for good.
+    pub fn install(self, otherwise: u32) -> io::Result<()> {
+        let same = |a: &[sock_filter], b: &[sock_filter]| {
+            a.iter().map(|i| (i.code, i.jt, i.jf, i.k)).eq(b.iter().map(|i| (i.code, i.jt, i.jf, i.k)))
+        };
+        // From which number on which body decides, up to the next one's. Neighbours with the same one are one.
+        let mut from: Vec<(u32, Vec<sock_filter>)> = vec![];
+        let mut next = 0;
+        for (nr, body) in self.0.into_iter().chain([(u32::MAX, vec![ret(otherwise)])]) {
+            let gap = (nr > next).then(|| (next, vec![ret(otherwise)]));
+            for (at, body) in gap.into_iter().chain([(nr, body)]) {
+                if !from.last().is_some_and(|(_, last)| same(last, &body)) {
+                    from.push((at, body));
+                }
+            }
+            next = nr.saturating_add(1);
+        }
+        let mut program = vec![load(4), is(AUDIT_ARCH, 1, 0), ret(otherwise), load(0)];
+        halve(&from, &mut program);
+        put_up(program)
+    }
+}
+fn only(n: u32, values: impl IntoIterator<Item = u32>, other: u32) -> Vec<sock_filter> {
+    let mut b = vec![load(arg(n))];
+    values.into_iter().for_each(|v| b.extend([is(v, 0, 1), ret(ALLOW)]));
+    b.push(ret(other));
+    b
+}
+fn halve(from: &[(u32, Vec<sock_filter>)], to: &mut Vec<sock_filter>) {
+    if let [(_, body)] = from {
+        return to.extend_from_slice(body);
+    }
+    let (low, high) = from.split_at(from.len() / 2);
+    let at = to.len();
+    to.push(ret(KILL)); // Its place is taken below, when the length of the lower half is known.
+    halve(low, to);
+    let lower = u8::try_from(to.len() - at - 1).expect("a jump reaches 255 steps");
+    to[at] = op(BPF_JMP | BPF_JGE | BPF_K, lower, 0, high[0].0);
+    halve(high, to);
 }
 
 pub(crate) fn socket_rules(f: &mut Filter, netlink: bool, kind_error: i32) {
