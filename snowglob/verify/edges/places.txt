@@ -107,7 +107,7 @@ flurry/native.rs | 1 | the old value is not used; what the guest wrote there onl
 flurry/place.rs | 1 | proof a_word_lies_inside
     unsafe { self.one(at).read_volatile() }
 flurry/place.rs | 1 | a place that belongs to nobody, in tests
-    self.parts().map(|p| unsafe { p.ours(0, p.len) }.chunks_exact(8).filter(|w| **w != [0; 8]).count())
+    self.parts().map(|p| unsafe { p.ours(0, p.len) }.as_chunks::<8>().0.iter().filter(|w| **w != [0; 8]).count())
 flurry/place.rs | 1 | the places
     let files = std::array::from_fn(|i| memfd(NAMES[i], MOST * part_len(i)));
 base-server/check.rs | 1 | a trial of the host by `snowglob check`, without guests
@@ -213,7 +213,7 @@ crystal/memsys.rs | 2 | only whether it is there
 crystal/memsys.rs | 1 | looked at once and only compared
     if cmd == 4 && self.peek(va)? != val3 {
 crystal/memsys.rs | 1 | one step; `old` is only compared
-    let old = self.word(va2)?.fetch_update(SeqCst, SeqCst, |v| Some(f(v))).unwrap_or(0) as i32;
+    let old = self.word(va2)?.try_update(SeqCst, SeqCst, |v| Some(f(v))).unwrap_or(0) as i32;
 crystal/pool.rs | 1 | only whether it is there: a call without memory for it changes nothing
     self.words(p)?;
 crystal/pool.rs | 1 | any word: one bit for each page of the pool; none can name another page

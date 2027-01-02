@@ -394,8 +394,7 @@ pub mod disk {
             // What is there will be written once more, as the template.
             self.room(IN_MEMORY + at + 2 * n + LEAVE)?;
             self.from.0.write_all_at(b, at).map_err(|e| format!("cannot write the files of the image to {}: {e}", self.dir.display()))?;
-            let new: Vec<_> =
-                b.as_chunks::<PAGE_SIZE>().0.iter().zip((at..).step_by(PAGE_SIZE)).map(|(p, at)| (at, sum(at, p))).collect();
+            let new: Vec<_> = b.as_chunks::<PAGE_SIZE>().0.iter().zip((at..).step_by(PAGE_SIZE)).map(|(p, at)| (at, sum(at, p))).collect();
             let mut all = self.from.2.write().unwrap_or_else(|e| e.into_inner());
             let first = all.len() as u64;
             all.extend(new);

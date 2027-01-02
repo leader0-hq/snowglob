@@ -856,9 +856,8 @@ impl Cell {
             if n > 0 && snowglob_flake::switch("PK_TO_COME_WAIT").is_ok() {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            let _ = all.try_update(Relaxed, Relaxed, |all| {
-                Some(if n >= old { all.saturating_add(n - old) } else { all.saturating_sub(old - n) })
-            });
+            let _ = all
+                .try_update(Relaxed, Relaxed, |all| Some(if n >= old { all.saturating_add(n - old) } else { all.saturating_sub(old - n) }));
         }
     }
     pub fn out(&self) -> bool {
