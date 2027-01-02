@@ -31,12 +31,13 @@ LIMIT = 1200  # seconds for one crate; a harness that needs more must be split
 MEM_PER_JOB_MIB = 2048
 RESERVE_MIB = 2048
 CACHE_VERSION = "kani-cache-v1"
-CRATES = {"snowglob-flurry": [], "snowglob-net": [], "snowglob-storage": [], "snowglob-seal": [], "snowglob-crystal": ["--solver", "z3"]}
+CRATES = {"snowglob-flurry": [], "snowglob-base-edge": [], "snowglob-net": [], "snowglob-storage": [], "snowglob-seal": [], "snowglob-crystal": ["--solver", "z3"]}
 CPU, PROCS, PLACE, CALLS, NET = "flurry/src/native.rs", "flurry/src/procs.rs", "flurry/src/place.rs", "seal/src/calls.rs", "net/src/proto.rs"
 GUEST, RANGES = "flurry/src/guest.rs", "seal/src/guest.rs"
 WPLACE = "seal/src/place.rs"
 UTIL, FS = "flurry/src/util.rs", "seal/src/varint.rs"
 VALID = "storage/src/valid.rs"
+HEAD = "base-edge/src/http.rs"
 FAULTS = [
     # name, file, code, what stands there instead, proof that must notice
     ("a filter shift without the modulo", "crystal/src/filter.rs", "0x64 | 0x6c => s.a = s.a.wrapping_shl(v),", "0x64 | 0x6c => s.a = s.a.checked_shl(v).unwrap_or(0),", "filter_alu_lsh"),
@@ -112,6 +113,15 @@ FAULTS = [
     ("a log of the same number that is another one", VALID, "l.gen == n.gen && l.nonce == n.nonce", "l.gen == n.gen", "what_is_chosen_stands_there"),
     ("the same, on a disk", VALID, "l.gen == n.gen && l.nonce == n.nonce", "l.gen == n.gen", "one_older_thing_is_never_silent"),
     ("a log in the file of the other", VALID, "logs[i].filter(|l| l.gen % 2 == i as u64)", "logs[i]", "what_is_chosen_stands_there"),
+    ("HTTP: the last bytes of the time before not looked at again", HEAD, "let from = seen.saturating_sub(3);", "let from = seen.saturating_sub(2);", "a_head_ends_at_its_first_empty_line"),
+    ("HTTP: a place counted from where the look began", HEAD, "== b\"\\r\\n\\r\\n\").map(|p| from + p)", "== b\"\\r\\n\\r\\n\")", "a_head_ends_at_its_first_empty_line"),
+    ("HTTP: a line that an LF alone ends", HEAD, "b.windows(2).position(|w| w == b\"\\r\\n\")", "b.windows(2).position(|w| w[1] == b'\\n')", "a_line_ends_at_its_first_cr_lf"),
+    ("HTTP: a header with an LF in it", HEAD, "(*c < 0x20 && *c != b'\\t') || *c == 0x7f", "(*c < 0x20 && *c != b'\\t' && *c != b'\\n') || *c == 0x7f", "a_header_is_a_name_and_a_value"),
+    ("HTTP: a space before the colon", HEAD, "!token(&line[..colon]) ||", "!token(line[..colon].trim_ascii_end()) ||", "a_header_is_a_name_and_a_value"),
+    ("HTTP: a value with the space behind it", HEAD, "while from < to && blank(line[to - 1]) {", "while false && blank(line[to - 1]) {", "a_header_is_a_name_and_a_value"),
+    ("HTTP: a length with a plus", HEAD, "v.iter().try_fold(0, |n, c|", "v.strip_prefix(b\"+\").unwrap_or(v).iter().try_fold(0, |n, c|", "a_length_is_made_of_digits"),
+    ("HTTP: a length of no digits", HEAD, "if v.is_empty() || v.len() > 15 {", "if v.len() > 15 {", "a_length_is_made_of_digits"),
+    ("HTTP: the digits of a length the other way round", HEAD, "v.iter().try_fold(0, |n, c|", "v.iter().rev().try_fold(0, |n, c|", "a_length_is_the_number_of_its_digits"),
     ("an older log in the file of the one that is named", VALID, "l.gen == n.gen && l.nonce == n.nonce", "true", "one_older_thing_is_never_silent"),
 ]
 
@@ -334,7 +344,7 @@ def kani(root, crate, target, harnesses=None, exact=False, jobs=None, output_fil
 
 def proof_names(crate):
     """Return (short_name, fully_qualified_name) for every #[kani::proof] in `crate`, following mod declarations."""
-    src = SNOWGLOB / "crates" / crate.split("-")[1] / "src"
+    src = SNOWGLOB / "crates" / crate.split("-", 1)[1] / "src"
     root_file = src / "lib.rs" if (src / "lib.rs").exists() else src / "main.rs"
     out = []
     seen_files = set()
