@@ -371,7 +371,7 @@ A key **may manage** its tenant, or not. One that may signs in here, sees the te
 
 | method and path | body | reply |
 |---|---|---|
-| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `--public-url` begins with `https://` or `X-Forwarded-Proto` is `https`. An API key that may manage works as well as the admin token, but makes and revokes no keys; one that may not gets 403. A key keeps its 16 newest sign-ins; a newer one signs the oldest out |
+| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `--public-url` begins with `https://` or `X-Forwarded-Proto` is `https`. An API key that may manage works as well as the admin token, but makes and revokes no keys; one that may not gets 403. A key keeps its 16 newest sign-ins, and all keys of a tenant together 4096; a newer one signs the oldest out. With `--multi`, 421 on a connection that has had another request and isn't this key's tenant's (below) |
 | `POST logout` | | `{ok}` |
 | `GET me` (no auth) | | `{authenticated:false}` or `{authenticated:true, user:{name, tenant_id, tier:"local", limits:{rate_limit_rps, burst_capacity, max_in_flight, max_active_keys}}}` |
 | `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}`. Only for a key that may manage |
@@ -482,4 +482,6 @@ those and nothing of the tenants' data. A key file that an older version kept in
 server starts. `snowglob keys --tenant NAME add LABEL` makes a key; a running server notices it.
 Run by root, it goes on as the owner of `DATA`, so the files stay the server's.
 A connection belongs to the tenant of its first request. A key of another tenant on the same connection
-gets 421; repeat the request on a new connection.
+gets 421; repeat the request on a new connection. That holds for signing in to the console too: a connection on which its page was
+loaded without a cookie that counts belongs to no tenant with a key. A cookie that was signed out, has expired or whose key was revoked is
+answered as if there were none, and its tenant's process doesn't see it. Signing out closes the connection.

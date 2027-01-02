@@ -274,8 +274,28 @@ fn believing_the_name_in_a_cookie_is_noticed() {
     assert_eq!(run(true), (false, true), "with it");
 }
 
-/// A cookie that was signed out, or whose key was revoked, is a stranger's: it starts nobody's process, and one that runs tells it nothing. Logins
-/// live in the memory of that process, so a cookie never has a reason to start one.
+/// What the server says at `path`, without the keys and times that are made new for each answer.
+fn lasting(port: u16, path: &str, head: &str) -> String {
+    let r = get(port, path, head);
+    let body = r.split("\r\n\r\n").nth(1).unwrap_or("").replace(|c: char| c.is_ascii_hexdigit(), "");
+    r.split("\r\n").next().unwrap().to_string() + &body
+}
+/// What is open to everybody, where a stranger hears about the server itself and not about a tenant.
+const OPEN: [&str; 5] = ["/healthz", "/", "/api/console/me", "/api/console/demo-token", "/api/console/comparison"];
+fn sign_out(port: u16, cookie: &str) -> String {
+    raw(
+        port,
+        &format!("POST /api/console/logout HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Length: 0\r\n\r\n"),
+    )
+}
+fn revoke(s: &Server, tenant: &str) {
+    let d = snowglob_base_server::front::tenant_dir(&s.dir, tenant);
+    let id = Auth::open(Some(&d), tenant, LIMITS).unwrap().all()[0].id.clone();
+    snowglob_base_server::run::keys(&s.dir, Some(tenant), "revoke", &id).unwrap();
+}
+
+/// A cookie that was signed out, or whose key was revoked, is a stranger's: it starts nobody's process, and is answered as a request without
+/// any. Logins live in the memory of that process, so a cookie never has a reason to start one.
 #[test]
 fn a_cookie_that_is_over_starts_nothing() {
     let s = Server::new("cookie-over", "multi");
@@ -289,28 +309,31 @@ fn a_cookie_that_is_over_starts_nothing() {
     for c in [&out, &revoked] {
         assert!(ask("/healthz", c).contains("\"active_sessions\":1"), "{}", ask("/healthz", c));
     }
-    let bye = format!("POST /api/console/logout HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {out}\r\nContent-Length: 0\r\n\r\n");
-    assert!(raw(s.port, &bye).starts_with("HTTP/1.1 200 "));
+    // A connection that was opened while the cookie was good, by a request that shows no key to the server itself.
+    let mut kept = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    kept.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(kept, "HEAD / HTTP/1.1\r\nHost: x\r\nCookie: {out}\r\n\r\n").unwrap();
+    assert!(kept.read(&mut [0; 4096]).unwrap() > 0);
+    assert!(sign_out(s.port, &out).starts_with("HTTP/1.1 200 "));
     assert!(ask("/healthz", &revoked).contains("\"active_sessions\":1"), "the other login goes on");
     let silent = |c: &str| {
-        for path in ["/healthz", "/api/console/demo-token", "/api/console/comparison"] {
-            let r = ask(path, c);
-            assert!(
-                r.starts_with("HTTP/1.1 401 ") && !r.contains("active_sessions") && !r.contains("sg_") && !r.contains("mote_"),
-                "{path}: {r}"
-            );
+        for path in OPEN {
+            let (r, none) = (lasting(s.port, path, &format!("Cookie: {c}\r\n")), lasting(s.port, path, ""));
+            assert_eq!(r, none, "{path}: not the answer that somebody without a cookie gets");
         }
+        assert!(ask("/healthz", c).contains("\"active_sessions\":0"), "{}", ask("/healthz", c));
         assert!(ask("/api/console/me", c).contains("\"authenticated\":false"));
+        assert!(ask("/v1/sessions", c).starts_with("HTTP/1.1 401 "));
     };
     silent(&out);
-    // Nor a second request on a connection that such a cookie has opened.
-    let two = format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: {out}\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
-    let r = raw(s.port, &two);
-    assert!(r.contains("HTTP/1.1 421 ") && !r.contains("active_sessions"), "{r}");
-    let d = snowglob_base_server::front::tenant_dir(&s.dir, "acme");
-    snowglob_base_server::run::keys(&s.dir, Some("acme"), "revoke", &Auth::open(Some(&d), "acme", LIMITS).unwrap().all()[0].id).unwrap();
+    // Nor does a later request on the connection from before.
+    write!(kept, "GET /healthz HTTP/1.1\r\nHost: x\r\nCookie: {out}\r\n\r\n").unwrap();
+    let mut r = String::new();
+    kept.read_to_string(&mut r).unwrap();
+    assert!(r.starts_with("HTTP/1.1 421 ") && !r.contains("active_sessions"), "{r}");
+    revoke(&s, "acme");
     let t = Instant::now();
-    while !ask("/healthz", &revoked).starts_with("HTTP/1.1 401 ") {
+    while ask("/healthz", &revoked).contains("\"active_sessions\":1") {
         assert!(t.elapsed() < Duration::from_secs(5), "a revoked key still counts");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -337,6 +360,104 @@ fn a_cookie_that_is_over_starts_nothing() {
     assert!(sign_in(s.port, &format!("{{\"token\":\"{}\"}}", tenant(&s, "acme"))).is_ok());
     assert_eq!(running(&s), ["acme", "local"]);
     silent(&out);
+}
+
+/// A cookie that is over doesn't reach the process of its tenant either, while that runs: it takes none of its threads and can't tell whether
+/// it is there. Here the process stands still, so whatever is answered was answered by another. The control: a good cookie waits for it.
+#[test]
+fn a_cookie_that_is_over_does_not_reach_its_tenant() {
+    let s = Server::new("cookie-reach", "multi");
+    let ka = tenant(&s, "acme");
+    let token = format!("{{\"token\":\"{ka}\"}}");
+    let (out, good) = (sign_in(s.port, &token).unwrap(), sign_in(s.port, &token).unwrap());
+    assert!(sign_out(s.port, &out).starts_with("HTTP/1.1 200 "));
+    let none: Vec<String> = OPEN.iter().map(|p| lasting(s.port, p, "")).collect();
+    let pid = worker_of(&s, "acme").unwrap();
+    // SAFETY: a plain call; the process is a child of our own server.
+    let signal = |n| assert_eq!(unsafe { libc::kill(pid, n) }, 0);
+    // A cookie with other bytes in the middle has the same name and proof, and was never given out.
+    let (name, rest) = good.split_once('~').unwrap();
+    let made_up = format!("{name}~{}~{}", "0".repeat(64), rest.rsplit_once('~').unwrap().1);
+    let stands = |cookies: &[&str]| -> Vec<String> {
+        signal(libc::SIGSTOP);
+        let mut waits = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        write!(waits, "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {good}\r\n\r\n").unwrap();
+        waits.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let waited = waits.read(&mut [0; 1]).is_err();
+        let mut wrong = vec![];
+        for c in cookies {
+            for (path, none) in OPEN.iter().zip(&none) {
+                let mut a = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+                a.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                write!(a, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {c}\r\n\r\n").unwrap();
+                let mut b = vec![];
+                if a.read_to_end(&mut b).is_err() || !String::from_utf8_lossy(&b).starts_with(none.split(['{', '<']).next().unwrap()) {
+                    wrong.push(format!("{path}: a cookie that is over reached the process of its tenant"));
+                    break;
+                }
+            }
+        }
+        signal(libc::SIGCONT);
+        assert!(waited, "the control: the process didn't stand still");
+        wrong
+    };
+    let first = stands(&[&out, &made_up]);
+    // Its key is revoked: nobody signed this one out.
+    let revoked = good.clone();
+    assert!(
+        get(s.port, "/api/console/me", &format!("Cookie: {revoked}\r\n")).contains("\"authenticated\":true"),
+        "the control: still good"
+    );
+    revoke(&s, "acme");
+    signal(libc::SIGSTOP);
+    let mut a = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    a.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(a, "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {revoked}\r\n\r\n").unwrap();
+    let answered = a.read(&mut [0; 1]).is_ok();
+    signal(libc::SIGCONT);
+    assert!(first.is_empty(), "{}", first.join("\n"));
+    assert!(answered, "a cookie that is over reached the process of its tenant: its key was revoked");
+}
+
+/// The control of the test above: with every cookie that has its tag handed on (PK_COOKIEOVER=1), as before, the test notices.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_cookie_that_is_over_and_handed_on_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_COOKIEOVER", "1");
+        }
+        let out = c.args(["--exact", "a_cookie_that_is_over_does_not_reach_its_tenant"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("a cookie that is over reached the process of its tenant"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+
+/// A connection belongs to the tenant of its first request, `local` for a stranger. Signing in on it with another tenant's key, as a browser
+/// does that has just loaded the page, isn't told that the key is wrong, but to come on a new connection, like any other request with such a key.
+#[test]
+fn a_sign_in_on_the_connection_of_another_tenant_says_so() {
+    let s = Server::new("sign-in-kept", "multi");
+    let ka = tenant(&s, "acme");
+    let token = format!("{{\"token\":\"{ka}\"}}");
+    let over = sign_in(s.port, &token).unwrap();
+    assert!(sign_out(s.port, &over).starts_with("HTTP/1.1 200 "));
+    for cookie in [String::new(), format!("Cookie: {over}\r\n")] {
+        let r = raw(
+            s.port,
+            &format!(
+                "HEAD / HTTP/1.1\r\nHost: x\r\n{cookie}\r\nPOST /api/console/login HTTP/1.1\r\nHost: x\r\n{cookie}Content-Length: {}\r\n\r\n{token}",
+                token.len()
+            ),
+        );
+        assert!(r.contains("HTTP/1.1 421 ") && r.contains("Connection: close") && !r.contains("not a valid token"), "{r}");
+    }
+    // On a connection of its own a good key signs in, and a wrong one hears that it is wrong.
+    assert!(sign_in(s.port, &token).is_ok());
+    assert!(sign_in(s.port, "{\"token\":\"sg_wrong\"}").unwrap_err().starts_with("HTTP/1.1 401 "));
 }
 
 /// Whoever tries keys costs the server nothing but the look at them. Nobody else has to wait for that.

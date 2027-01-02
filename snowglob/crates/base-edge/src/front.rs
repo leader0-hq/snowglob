@@ -5,8 +5,10 @@
 //! A cookie names its tenant itself, and anybody can write a name. So each worker gets a tag at its start, which only we can
 //! make, and puts it into the cookies it gives out. A name without its tag is no name: whoever sends one is served like
 //! somebody without a key, and can't tell whether there is such a tenant. A worker that was taken over knows its own tag only.
-//! The tag doesn't say that the cookie still counts. That only the worker knows, in memory, so without a worker none counts: a cookie
-//! finds one that runs and starts none. A worker tells whoever comes with one that is over nothing (`Api::at_home`).
+//! The tag doesn't say that the cookie still counts. That the worker knows, in memory, so without a worker none counts: a cookie
+//! finds one that runs and starts none. A worker tells the front of each sign-in, before the cookie is given out, and when it is over (the server's
+//! front.rs), with the key it was made with, and the front looks whether that key is good. A cookie that is over, or that nobody was given, is
+//! a stranger's and reaches no worker but that of `local`. On a connection from before, its worker tells it nothing (`Api::at_home`).
 use snowglob_glint::say;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -358,6 +360,12 @@ impl Keys {
         }
         find()
     }
+    /// Whether the key with this SHA-256 is a good one of `tenant` now.
+    fn good(&self, tenant: &str, hash: &[u8; 32]) -> bool {
+        self.read(tenant);
+        let (h, k) = (hex(hash), lock(&self.known));
+        k.by_hash.get(&h).is_some_and(|t| t == tenant) || k.files.get(tenant).is_some_and(|f| f.1.contains(&h))
+    }
 }
 /// Which tenant a connection is for.
 pub struct Tenants {
@@ -382,8 +390,9 @@ impl Tenants {
         self.keys.sweep(None);
     }
     /// Whose request this is, if it shows that, and whether it shows a key that is good now. `from` is the address of the connection
-    /// (`Foreign::source`).
-    pub fn tenant(&self, r: &Request, from: u64) -> Option<(String, bool)> {
+    /// (`Foreign::source`). `signed_in(tenant, cookie)`: the SHA-256 of the key that this cookie was made with, if it counts by the word of
+    /// the tenant's worker, one that runs.
+    pub fn tenant(&self, r: &Request, from: u64, signed_in: impl Fn(&str, &str) -> Option<[u8; 32]>) -> Option<(String, bool)> {
         let from = source(r, from, &self.proxies);
         if signs_in(r) {
             // The control of a test (PK_TWICE=raw): the key is searched for in the bytes of the body, as S3 of the first outside
@@ -401,14 +410,22 @@ impl Tenants {
                 let (t, proof) = named(c)?;
                 // The control of a test (PK_COOKIENAME=1): the name is believed without its tag, as S1 of the first outside review found it.
                 let ours = ct_eq(tag(&self.seal, t).as_bytes(), proof.as_bytes()) || snowglob_flake::switch("PK_COOKIENAME").is_ok();
+                // The control of a test (PK_COOKIEOVER=1): the tag is enough, as before.
+                let any = || snowglob_flake::switch("PK_COOKIEOVER").is_ok() || snowglob_flake::switch("PK_COOKIENAME").is_ok();
+                let counts = || signed_in(t, c).is_some_and(|key| self.keys.good(t, &key)) || any();
                 // The disk is asked only about names that we have given out. A deleted tenant's worker may still run.
-                (ours && tenant_dir(&self.root, t).is_dir()).then(|| (t.to_string(), false))
+                (ours && tenant_dir(&self.root, t).is_dir() && counts()).then(|| (t.to_string(), false))
             }
         }
     }
     /// Find the tenant of a connection, and `give` it to that tenant's process: `give(tenant, connection, start)` starts one if `start`
-    /// and there is none, and otherwise says whether there was one.
-    pub fn route(&self, mut s: TcpStream, give: impl Fn(&str, &TcpStream, bool) -> io::Result<bool>) {
+    /// and there is none, and otherwise says whether there was one. `signed_in`: see `tenant`.
+    pub fn route(
+        &self,
+        mut s: TcpStream,
+        signed_in: impl Fn(&str, &str) -> Option<[u8; 32]>,
+        give: impl Fn(&str, &TcpStream, bool) -> io::Result<bool>,
+    ) {
         // Bounded by the same deadline an unauthenticated body gets on a pool thread (`http::STRANGER_TIME`).
         let deadline = Instant::now() + STRANGER_TIME;
         let mut buf = vec![0; PEEK];
@@ -472,7 +489,7 @@ impl Tenants {
         // Without a usable credential there is still the site, and somebody has to say 400 or 401.
         let local = || ("local".to_string(), true);
         let from = s.peer_addr().map_or(0, |a| snowglob_dome::foreign::number(a.ip()));
-        let (mut tenant, start) = r.and_then(|r| self.tenant(&r, from)).unwrap_or_else(local);
+        let (mut tenant, start) = r.and_then(|r| self.tenant(&r, from, signed_in)).unwrap_or_else(local);
         let mut given = give(&tenant, &s, start);
         if let Ok(false) = given {
             tenant = local().0;
@@ -774,13 +791,43 @@ mod tests {
     fn a_tag_counts_only_for_its_own_name() {
         let root = tenants("tag-name", 2);
         let t = Tenants::new(root.clone(), [7; 32]);
+        // By the word of both workers every cookie counts, made with the tenant's own key.
+        let word = |t: &str, _: &str| Some(sha256(format!("sg_{:048x}", t[1..].parse::<u32>().unwrap()).as_bytes()));
         let ask = |c: String| {
-            t.tenant(&first(format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0, 1)
+            t.tenant(&first(format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: snowglob_session={c}\r\n\r\n").as_bytes()).unwrap().0, 1, word)
         };
         let own = tag(&[7; 32], "t0");
         assert_eq!(ask(format!("t0~00~{own}")), Some(("t0".into(), false)), "the control: its own name with its tag");
         assert_eq!(ask(format!("t1~00~{own}")), None, "t0's tag opened t1");
         std::fs::remove_dir_all(root).unwrap();
+    }
+    /// A cookie with its tag counts only if the tenant's worker says so, and only while the key it was made with is a good one of that tenant:
+    /// a worker's word opens no other tenant, and none once the key is revoked.
+    #[test]
+    fn a_cookie_counts_while_its_sign_in_and_its_key_do() {
+        let root = tenants("signed-in", 2);
+        let t = Tenants::new(root.clone(), [7; 32]);
+        let cookie = format!("t0~00~{}", tag(&[7; 32], "t0"));
+        let r = first(format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: snowglob_session={cookie}\r\n\r\n").as_bytes()).unwrap().0;
+        let key = |i: usize| sha256(format!("sg_{i:048x}").as_bytes());
+        let word = |k: Option<[u8; 32]>| {
+            let cookie = &cookie;
+            move |t: &str, c: &str| k.filter(|_| t == "t0" && c == cookie)
+        };
+        let yes = Some(("t0".to_string(), false));
+        assert_eq!(t.tenant(&r, 1, word(Some(key(0)))), yes, "the control: signed in with a good key");
+        assert_eq!(t.tenant(&r, 1, word(None)), None, "signed out");
+        assert_eq!(t.tenant(&r, 1, word(Some(key(1)))), None, "a key of another tenant");
+        assert_eq!(t.tenant(&r, 1, word(Some(key(9)))), None, "a key that nobody has");
+        let file = keys_of(&tenant_dir(&root, "t0"), "t0");
+        let revoked = std::fs::read_to_string(&file).unwrap().replace("\"active\":true", "\"active\":false");
+        std::fs::write(&file, revoked).unwrap();
+        assert_eq!(t.tenant(&r, 1, word(Some(key(0)))), None, "its key was revoked");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// For tests without a worker: nobody has signed in.
+    fn nobody(_: &str, _: &str) -> Option<[u8; 32]> {
+        None
     }
     /// Give `tenant` (made if it isn't there) a key file with one key, `secret`: a new file, not the old one changed, as the front knows a
     /// file by its mark.
@@ -875,9 +922,13 @@ mod tests {
         let new = format!("sg_{:048x}", 5001);
         one_key(&root, "t1", &new);
         let second = "X-Forwarded-For: 10.0.0.2\r\n";
-        assert_eq!(not.tenant(&sign_in(&new, second), p), None, "an address in the header of somebody who is no proxy counted");
-        assert_eq!(trusting.tenant(&sign_in(&new, "X-Forwarded-For: 10.0.0.1\r\n"), p), None, "the first client had more turns");
-        assert_eq!(trusting.tenant(&sign_in(&new, second), p), Some(("t1".into(), true)), "the second client had the first one's turns");
+        assert_eq!(not.tenant(&sign_in(&new, second), p, nobody), None, "an address in the header of somebody who is no proxy counted");
+        assert_eq!(trusting.tenant(&sign_in(&new, "X-Forwarded-For: 10.0.0.1\r\n"), p, nobody), None, "the first client had more turns");
+        assert_eq!(
+            trusting.tenant(&sign_in(&new, second), p, nobody),
+            Some(("t1".into(), true)),
+            "the second client had the first one's turns"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     /// The places for addresses are bounded: whoever comes when all are taken shares one allowance with the others who do, and an
@@ -913,7 +964,7 @@ mod tests {
             let mut v: Vec<Duration> = (0..n)
                 .map(|_| {
                     let s = Instant::now();
-                    assert_eq!(t.tenant(&good, B), Some(("t17".into(), true)));
+                    assert_eq!(t.tenant(&good, B, nobody), Some(("t17".into(), true)));
                     let d = s.elapsed();
                     std::thread::sleep(Duration::from_millis(1));
                     d
@@ -935,7 +986,7 @@ mod tests {
                             i += 1;
                             let r = sign_in(&format!("sg_{:048x}", 1 << 63 | j << 40 | i), "");
                             let s = Instant::now();
-                            assert_eq!(t.tenant(&r, A), None);
+                            assert_eq!(t.tenant(&r, A, nobody), None);
                             spent += s.elapsed();
                         }
                         std::thread::sleep(Duration::from_millis(1));
@@ -1086,7 +1137,7 @@ mod tests {
         let routed = std::sync::Arc::new(Mutex::new(Vec::new()));
         let seen = routed.clone();
         let h = std::thread::spawn(move || {
-            t.route(server, |tenant, s, start| {
+            t.route(server, nobody, |tenant, s, start| {
                 lock(&seen).push((tenant.to_string(), start));
                 if let Some(p) = &pool {
                     p.enter(snowglob_dome::foreign::Foreign::new(s.try_clone().unwrap()));
@@ -1335,7 +1386,7 @@ mod tests {
             let body = format!("{{\"token\":\"sg_{:048x}\"}}", u64::MAX - i);
             write!(c, "POST /api/console/login HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             let routed = Mutex::new(vec![]);
-            t.route(s, |tenant, _, start| {
+            t.route(s, nobody, |tenant, _, start| {
                 lock(&routed).push((tenant.to_string(), start));
                 Ok(true)
             });
@@ -1359,7 +1410,7 @@ mod tests {
             let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
             c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let (server, _) = l.accept().unwrap();
-            let h = std::thread::spawn(move || t.route(server, |_, _, _| Err(io::Error::from(kind))));
+            let h = std::thread::spawn(move || t.route(server, nobody, |_, _, _| Err(io::Error::from(kind))));
             c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
             let mut resp = String::new();
             c.read_to_string(&mut resp).unwrap();
