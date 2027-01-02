@@ -1142,6 +1142,65 @@ mod tests {
             assert_eq!(run(op), (false, false), "{op:x?}");
         }
     }
+    /// How many commands there are is a number that only we write, and the page has room for 1023. The helper goes no further than that: with a
+    /// larger number it ends the process before the first. The control: as many as fit, where the first is refused by the host and said to us.
+    #[test]
+    fn the_helper_takes_no_more_commands_than_its_page_holds() {
+        let _one = alone();
+        // An address inside a page: the filter lets it through, and the host refuses it, so nothing behind it is looked at.
+        let first = Op([11, 0x100_0001, 4096, 0, 0, 0, 0, 0]);
+        let most = abi::CMD_SIZE / 64 - 1;
+        for (count, stops_at) in [(most, Some(abi::NR_FAIL as i32)), (most + 1, None), (1 << 32, None), (u64::MAX, None)] {
+            let s = one_ready();
+            let mut h = s.helper.lock().unwrap();
+            assert_eq!(h.as_mut().unwrap().announce(count, first), stops_at, "{count} commands");
+        }
+    }
+    /// The helper shares its memory with the threads that run guests. So from when they may run it has no stack, and it takes no signal: one would
+    /// be handled on a stack.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_helper_has_no_stack_and_takes_no_signal() {
+        let _one = alone();
+        let s = one_ready();
+        let mut seen = vec![];
+        for t in std::fs::read_dir(format!("/proc/{}/task", s.pid)).unwrap() {
+            let t = t.unwrap().path();
+            let held: Vec<_> = match std::fs::read_dir(t.join("fd")) {
+                Ok(d) => d.map(|x| std::fs::read_link(x.unwrap().path()).unwrap()).collect(),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return crate::not_run::not_run("only root may see which thread of a worker is the helper")
+                }
+                Err(e) => panic!("{e}"),
+            };
+            // Only the helper has the memory of the guests (`only_the_helper_has_the_memory_and_every_thread_the_end_pipe`).
+            if held.iter().any(|x| x.to_string_lossy().starts_with("/memfd:frames")) {
+                let status = std::fs::read_to_string(t.join("status")).unwrap();
+                let blocked = status.lines().find_map(|l| l.strip_prefix("SigBlk:")).unwrap().trim().to_string();
+                // The number of the call it waits in, six arguments, the stack pointer and the place.
+                let call = std::fs::read_to_string(t.join("syscall")).unwrap();
+                let call: Vec<String> = call.split_whitespace().map(String::from).collect();
+                assert_eq!(
+                    (call.len(), call[0].as_str()),
+                    (9, abi::NR_HELP.to_string().as_str()),
+                    "the helper isn't waiting for commands: {call:?}"
+                );
+                seen.push((call[7].clone(), blocked));
+            }
+        }
+        // All signals but SIGKILL and SIGSTOP, which nobody can block.
+        let but: u64 = 1 << (libc::SIGKILL - 1) | 1 << (libc::SIGSTOP - 1);
+        let (stack, blocked) = ("0x0".to_string(), format!("{:016x}", !but));
+        assert_eq!(seen, [(stack, blocked)], "the stack and the blocked signals of each helper");
+    }
+    fn one_ready() -> Arc<Stub> {
+        loop {
+            prepare(1);
+            if let Some(s) = READY.lock().unwrap().pop() {
+                return s;
+            }
+        }
+    }
     /// Linux ends the parent of all confined processes with the THREAD that made it, and with it every machine of the server. So whoever
     /// is the first to need it may end at once. In a process of its own, for only there somebody is first. The control has the caller make it.
     #[test]

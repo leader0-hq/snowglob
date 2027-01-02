@@ -19,6 +19,14 @@ impl Calls {
         door.wait()?;
         Some(Calls { door, cmd })
     }
+    /// Says that there are `count` commands, whatever is there behind `first`. The number that the other side stops at then, or `None`: it has ended.
+    #[cfg(test)]
+    pub fn announce(&mut self, count: u64, first: Op) -> Option<i32> {
+        self.cmd.set(0, count);
+        // SAFETY: plain numbers.
+        self.cmd.write(64, unsafe { std::slice::from_raw_parts((&raw const first).cast::<u8>(), std::mem::size_of_val(&first)) });
+        self.door.resume().then(|| self.door.wait().map(|n| n.nr))?
+    }
     /// All of them in order, while the guest thread stands still. `false`: the host refused one, or the process is gone.
     pub fn run(&mut self, ops: &[Op]) -> bool {
         for c in ops.chunks(self.cmd.len() / 64 - 1) {

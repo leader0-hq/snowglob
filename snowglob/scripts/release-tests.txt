@@ -987,7 +987,9 @@ snowglob_flurry src/lib.rs native::tests::one_killed_while_it_starts_harms_nobod
 snowglob_flurry src/lib.rs native::tests::rax_is_where_the_frame_has_it
 snowglob_flurry src/lib.rs native::tests::registers_lie_inside_the_control_pages_or_nowhere
 snowglob_flurry src/lib.rs native::tests::the_control_of_who_asks_first
+snowglob_flurry src/lib.rs native::tests::the_helper_has_no_stack_and_takes_no_signal
 snowglob_flurry src/lib.rs native::tests::the_helper_maps_frames_for_guests_and_nothing_else
+snowglob_flurry src/lib.rs native::tests::the_helper_takes_no_more_commands_than_its_page_holds
 snowglob_flurry src/lib.rs native::tests::the_real_zygote_wears_the_second_lock
 snowglob_flurry src/lib.rs native::tests::the_watchdog_acts_only_while_the_turn_lasts
 snowglob_flurry src/lib.rs native::tests::the_watchdog_rings_the_bell_of_the_turn_it_holds
