@@ -1734,6 +1734,13 @@ fn connect_over_closed() {
 fn listener_shutdown_wakes() {
     against_linux("listener_shutdown_wakes")
 }
+/// A TCP socket that was shut down before `connect`, at a listener that was shut down before `listen`: still a connection, as on Linux.
+/// Each end hears of the other's close, disconnect or shutdown, and the connections that are made afterwards go on when the old end is
+/// closed. We took it for one that is over, so the accepted end was told nothing and kept the number of a socket that was gone.
+#[test]
+fn shut_then_connect() {
+    against_linux("shut_then_connect")
+}
 
 /// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and
 /// is refused only when it is closed; who polls the listener is woken.

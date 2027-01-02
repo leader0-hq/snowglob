@@ -310,6 +310,9 @@ impl Sock {
             _ if self.listening => false,
             Peer::None => true,
             _ if self.family == UNIX => false,
+            // The end of both directions parts them (`part`). Until then it is a connection, also where `shutdown` ended both before it
+            // was made: the partner has yet to hear of ours.
+            Peer::Sock(_) => false,
             _ => self.opt(PRIVATE, RESET).is_some() || self.eof && self.wr_shut,
         }
     }
@@ -380,7 +383,7 @@ impl Machine {
     /// `refused`: it waited to be accepted, in vain.
     fn end_sock(&mut self, id: u32, todo: &mut Vec<u32>, refused: bool) {
         if let Some(s) = self.socks.remove(id) {
-            let (over, sought) = (s.closed(), s.opt(PRIVATE, SOUGHT).is_some());
+            let sought = s.opt(PRIVATE, SOUGHT).is_some();
             let linger = (s.opt(1, 13).is_some_and(|v| v != 0), s.opt(1, LINGER_TIME));
             todo.extend(s.anc.into_iter().flat_map(|a| a.1));
             // An empty packet alone does not count, as on Linux.
@@ -406,8 +409,6 @@ impl Machine {
                 self.fs.decref(s.bound_ino);
             }
             match s.peer {
-                // Both directions ended before: the other side knows all there is to know.
-                Peer::Sock(_) if over => {}
                 Peer::Sock(p) if s.family == UNIX && s.ty != DGRAM => {
                     if let Some(q) = self.socks.get_mut(p) {
                         (q.peer, q.eof, q.wr_shut) = (Peer::Gone, true, true);
@@ -503,6 +504,22 @@ impl Machine {
         }
         self.wake(Chan::SockR(id));
         self.wake(Chan::SockW(id));
+    }
+    /// Of a stored machine: a version before could leave the end of a TCP connection the number of a partner that was gone, which another
+    /// socket may have by now. Its partner has closed.
+    pub(crate) fn part_lost(&mut self) {
+        let lost = |id: u32, s: &Sock| matches!(s.peer, Peer::Sock(p) if self.socks.get(p).is_none_or(|q| q.peer != Peer::Sock(id)));
+        let of = self.socks.iter().filter(|&(id, s)| s.family != UNIX && s.ty == STREAM && lost(id, s)).map(|s| s.0);
+        for id in of.collect::<Vec<_>>() {
+            if let Some(s) = self.socks.get_mut(id) {
+                (s.peer, s.eof) = (Peer::Gone, true);
+                if s.wr_shut {
+                    s.rd_shut = true;
+                    s.leave_port();
+                }
+            }
+            self.stir(id);
+        }
     }
     /// Both directions of a TCP connection have ended: neither side knows the other any more.
     fn part(&mut self, a: u32, b: u32) {
@@ -1316,7 +1333,7 @@ impl K<'_> {
         let s = self.s(id)?;
         let out = if !unix && if stream { s.closed() } else { s.remote == Addr::None } { Err(Errno::ENOTCONN) } else { Ok(0) };
         let s = self.s_mut(id)?;
-        let first = wr && !s.wr_shut;
+        let ended = s.wr_shut;
         s.rd_shut |= rd;
         s.wr_shut |= wr;
         if s.listening {
@@ -1327,6 +1344,12 @@ impl K<'_> {
         } else {
             self.m.stir(id);
         }
+        // Does the other side hear of it now? What a TCP socket ended before it had a connection, its partner doesn't know yet.
+        let first = wr
+            && match peer {
+                Peer::Sock(p) if !unix => self.s(p).is_ok_and(|q| !q.eof),
+                _ => !ended,
+            };
         match peer {
             Peer::Sock(p) if stream && (first || unix) => {
                 if let Some(q) = self.m.socks.get_mut(p) {
@@ -1335,7 +1358,7 @@ impl K<'_> {
                     q.wr_shut |= rd && unix;
                     self.m.stir(p);
                 }
-                if !unix && self.s(id)?.closed() {
+                if !unix && self.s(id)?.eof {
                     self.m.part(id, p);
                 }
             }

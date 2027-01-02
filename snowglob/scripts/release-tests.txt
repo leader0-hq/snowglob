@@ -168,6 +168,7 @@ abi tests/abi.rs sender_wakes
 abi tests/abi.rs set_id_bits_after_calls
 abi tests/abi.rs set_mm_is_refused_as_linux_refuses_it
 abi tests/abi.rs shared_segments_have_the_limit
+abi tests/abi.rs shut_then_connect
 abi tests/abi.rs signal_driven_io_is_as_in_linux
 abi tests/abi.rs signal_driven_io_is_stored
 abi tests/abi.rs signals
@@ -833,6 +834,7 @@ snowglob_base_server src/lib.rs vm::tests::telling_the_time_is_no_copy
 snowglob_crystal src/lib.rs codec::tests::a_shared_text_is_counted_once_after_a_load
 snowglob_crystal src/lib.rs codec::tests::a_stored_machine_with_such_an_address_is_refused
 snowglob_crystal src/lib.rs codec::tests::a_stored_pidfd_of_no_process_is_read_as_reaped
+snowglob_crystal src/lib.rs codec::tests::a_stored_tcp_end_without_its_partner_is_read_as_closed_by_it
 snowglob_crystal src/lib.rs codec::tests::a_waiting_call_keeps_its_files_after_a_load
 snowglob_crystal src/lib.rs codec::tests::addresses_that_no_kernel_gave_are_refused
 snowglob_crystal src/lib.rs codec::tests::another_layout_is_refused
