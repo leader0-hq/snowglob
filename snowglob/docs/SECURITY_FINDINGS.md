@@ -196,8 +196,8 @@ what the reference refused) went with those engines, which were removed in Decem
 - The independent review itself: nobody outside has reviewed the code. What it starts from is written: the threat model
   ([THREAT_MODEL.md](THREAT_MODEL.md)), the map of the attack surface ([ATTACK_SURFACE.md](ATTACK_SURFACE.md)), and every `unsafe`
   of the server with the invariant it rests on and where that is checked ([UNSAFE.md](UNSAFE.md), kept complete by
-  `scripts/unsafe-list.py`, step `unsafe` of `check.sh`). Most of its rows rest on reading alone (the counts stand at its top), and
-  nothing has run under Miri, a sanitizer or a race checker.
+  `scripts/unsafe-list.py`, step `unsafe` of `check.sh`). Most of its rows rest on reading alone (the counts stand at its top).
+  Miri and the sanitizers cover only the explicit sets in [SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4, not every host-call path.
 - Coverage-guided fuzzing of system calls, of the file system's operations and of image unpacking into it. Decoders have targets since
   January 2027 (`fuzz/targets/fuzz_targets/`, run every night): stored files, ELF headers, tar, decompression, image configuration,
   HTTP on both sides, the broker's messages, network policies, JSON, and the records of both logs. They run without a sanitizer.

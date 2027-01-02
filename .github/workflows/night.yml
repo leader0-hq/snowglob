@@ -465,6 +465,29 @@ jobs:
           [ $rc = 77 ] && { echo "miri.sh: FAILED: Miri is missing, though it was installed"; exit 1; }
           exit $rc
 
+  # Unit tests under AddressSanitizer and ThreadSanitizer, dome's C stub under UndefinedBehaviorSanitizer, and the planted
+  # use-after-free and data race that the job must find (scripts/sanitizers.py). A missing toolchain (exit 77) fails here.
+  sanitizers:
+    if: inputs.job == '' || inputs.job == 'sanitizers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false }
+      - name: The machine
+        run: |
+          . /etc/os-release && echo "image: $PRETTY_NAME"
+          echo "kernel: $(uname -r)"; nproc; free -m; df -h . /tmp; date +%T
+      - name: Nightly Rust with sanitizers
+        run: |
+          t=$(scripts/sanitizers.py --toolchain)
+          rustup toolchain install "$t" --profile minimal --component rust-src --no-self-update
+      - name: The sanitizers
+        run: |
+          rc=0; sh -c 'ulimit -c 0; exec timeout -k 20 230m scripts/sanitizers.py' || rc=$?
+          [ $rc = 77 ] && { echo "sanitizers.py: FAILED: the toolchain is missing, though it was installed"; exit 1; }
+          exit $rc
+
   # gitleaks over the tree: no secret reaches the public repository.
   gitleaks:
     if: inputs.job == '' || inputs.job == 'gitleaks'
