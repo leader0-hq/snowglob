@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["memmodel", "net", "mold", "edge", "seal"]
+members = ["targets", "memmodel"]
 
 [workspace.package]
 version = "0.0.0"
@@ -20,4 +20,10 @@ overflow-checks = true
 [profile.release.package.snowglob-mold]
 overflow-checks = true
 [profile.release.package.snowglob-net]
+overflow-checks = true
+[profile.release.package.snowglob-storage]
+overflow-checks = true
+[profile.release.package.snowglob-crystal]
+overflow-checks = true
+[profile.release.package.snowglob-fs]
 overflow-checks = true

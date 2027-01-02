@@ -1702,6 +1702,38 @@ fn listen_then_connect() {
     let new_old: Vec<_> = said.lines().filter(|l| !l.contains("; bind: ")).map(|l| (refused(l), l)).collect();
     against_linux_but("listen_then_connect", &new_old.iter().map(|(n, o)| (n.as_str(), *o)).collect::<Vec<_>>())
 }
+/// A connect between two addresses that had a connection is refused only while the end at the caller's own address is there. Once it is
+/// closed, the call resets the other end, which may still be open, and goes on (issue #366). A program that restarts at a fixed port
+/// and calls the same partner would otherwise hear EADDRNOTAVAIL until that one closes. Where the host refuses to connect a former
+/// listener with EINVAL (`listen_then_connect`), we keep to what Linux says to another socket at the same port.
+#[test]
+fn connect_over_closed() {
+    let new_old = ["blocking", "non-blocking"].map(|b| {
+        let of = |end: &str, rest: &str| format!("{b}, the end here {end}, the former listener: {rest}");
+        let way = if b == "blocking" { "" } else { "under way, " };
+        [
+            (
+                of("closed", "connect EINVAL; the old end: poll 2005, error none, recv ok, send ok"),
+                of("closed", &format!("{way}connect ECONNREFUSED; the old end: poll 201d, error EPIPE, recv ok, send EPIPE")),
+            ),
+            (
+                of("shut", "connect EINVAL; the old end: poll 2005, error none, recv ok, send ok"),
+                of("shut", "connect EADDRNOTAVAIL; the old end: poll 2005, error none, recv ok, send ok"),
+            ),
+            (
+                of("open", "connect EINVAL; the old end: poll 4, error none, recv EAGAIN, send ok"),
+                of("open", "connect EADDRNOTAVAIL; the old end: poll 4, error none, recv EAGAIN, send ok"),
+            ),
+        ]
+    });
+    against_linux_but("connect_over_closed", &new_old.iter().flatten().map(|(n, o)| (n.as_str(), o.as_str())).collect::<Vec<_>>())
+}
+/// Shutting down a TCP listener for writing ends nothing, but wakes who waits for news of it, as on Linux: an edge-triggered
+/// epoll_wait tells of the connection that is still queued once more (issue #354). Nobody was woken. The owner of an O_ASYNC listener gets no SIGIO for it.
+#[test]
+fn listener_shutdown_wakes() {
+    against_linux("listener_shutdown_wakes")
+}
 
 /// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and
 /// is refused only when it is closed; who polls the listener is woken.

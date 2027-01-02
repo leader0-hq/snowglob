@@ -1,8 +1,0 @@
-[package]
-name = "fuzz-seal"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-snowglob-seal = { path = "../../crates/seal" }

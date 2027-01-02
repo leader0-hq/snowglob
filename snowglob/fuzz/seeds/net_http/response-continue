@@ -1,0 +1,8 @@
+HTTP/1.1 100 Continue
+
+HTTP/1.1 200 OK
+Set-Cookie: session=1
+X: y
+Connection: keep-alive
+
+body sk-01234 body

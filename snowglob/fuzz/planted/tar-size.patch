@@ -1,0 +1,14 @@
+target: mold_tar
+Behind a checksum: an extension header is as large as its size field says, which only counts if the header's checksum fits.
+
+--- a/crates/mold/src/tar.rs
++++ b/crates/mold/src/tar.rs
+@@ -214,7 +214,7 @@
+     }
+ 
+     fn read_meta(&mut self, size: u64, max: u64) -> Result<Vec<u8>> {
+-        if size > max {
++        if size > max.max(1 << 40) {
+             return Err(bad("extension header too large"));
+         }
+         self.begin(size)?;

@@ -2716,6 +2716,55 @@ fn a_guest_reaches_what_the_rules_allow_and_nothing_else() {
     assert!(st == 400, "a copy got more than its parent has: {j}");
 }
 
+/// A program that asks for the address of its own machine's name has it at once, as in Docker. git does, when nobody told it who
+/// commits, and with musl it waited 5 s for a name server that isn't there. musl's image brings an /etc/hosts of its own,
+/// glibc's an empty one.
+#[test]
+#[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]
+fn a_machine_knows_its_own_name() {
+    for (name, image) in [("ownmusl", "python:3.12-alpine"), ("ownglibc", "python:3.12-slim")] {
+        let Some(dir) = data(name) else { return };
+        let ((_outside, out), key, port) = (Outside::start(), key(&dir), port());
+        let mut s = serve_out_with(&dir, port, &key, out, &["--image", image]);
+        // A new process each time: glibc reads its settings once.
+        let look = "python3 -c \"import socket, time\nt = time.monotonic(); n = socket.gethostname()\n\
+                    try: a = socket.getaddrinfo(n, None, type=socket.SOCK_STREAM, flags=socket.AI_CANONNAME)\n\
+                    except OSError as e: a = e\n\
+                    print(n, a if isinstance(a, OSError) else [(x[3], x[4][0]) for x in a], 'late' if time.monotonic() - t > 2.5 else 'at once')\"";
+        let want = "snowglob [('snowglob', '127.0.0.1')] at once\n";
+        s.create(snowglob_base_server::obj! {"session_id" => "none"});
+        s.create(snowglob_base_server::obj! {"session_id" => "net", "network" => network(out)});
+        for id in ["none", "net"] {
+            assert_eq!(s.sh(id, look), want, "{image}, {id}: {}", s.sh(id, "cat /etc/hosts"));
+            assert_eq!(s.sh(id, "python3 -c \"import socket; print(socket.gethostbyname('localhost'))\""), "127.0.0.1\n", "{image}, {id}");
+        }
+        // What a machine's programs make of the file is theirs: no copy and no restart writes it again.
+        s.sh("none", "echo '10.9.8.7 mine' >> /etc/hosts");
+        s.sh("net", "echo '127.0.0.1 localhost' > /etc/hosts");
+        let hosts = s.sh("none", "cat /etc/hosts");
+        for id in ["none", "net"] {
+            s.post(&format!("{id}/fork"), snowglob_base_server::obj! {"session_id" => format!("{id}-copy")});
+        }
+        for round in ["before", "after"] {
+            for id in ["none", "none-copy"] {
+                assert_eq!(
+                    (s.sh(id, look).as_str(), s.sh(id, "cat /etc/hosts")),
+                    (want, hosts.clone()),
+                    "{image}, {id}, {round} the restart"
+                );
+            }
+            for id in ["net", "net-copy"] {
+                assert_eq!(s.sh(id, "cat /etc/hosts"), "127.0.0.1 localhost\n", "{image}, {id}, {round} the restart");
+            }
+            if round == "before" {
+                s.0.kill().unwrap();
+                s.0.wait().unwrap();
+                s = serve_out_with(&dir, port, &key, out, &["--image", image]);
+            }
+        }
+    }
+}
+
 /// A server cannot be copied or go back: one machine keeps each connection, and everybody else learns that it is over.
 #[test]
 #[ignore = "needs SNOWGLOB_REAL_DATA=DIR"]

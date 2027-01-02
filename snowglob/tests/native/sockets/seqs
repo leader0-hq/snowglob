@@ -6266,7 +6266,6 @@ connect 0 11 2
 listen 0 5
 shutdown 0 2
 close 2
-connect 0 10 1
 shutdown 1 2
 connect 0 10 1
 connect 0 10 1
@@ -6337,4 +6336,15 @@ connect 2 10 0
 shutdown 2 2
 join
 close 1
+.
+#376
+sock 0 2 1 1
+listen 0 5
+sock 1 2 1 0
+connect 1 10 0
+ep 1 0 0x80000005
+epwait 0
+bg epwait 1000
+shutdown 0 1
+join
 .

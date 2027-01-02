@@ -5915,7 +5915,6 @@ connect 0 11 2 -> EADDRNOTAVAIL | 0:14 1:4 2:4
 listen 0 5 -> EADDRINUSE | 0:14 1:4 2:4
 shutdown 0 2 -> ENOTCONN | 0:2015 1:4 2:4
 close 2 -> 0 | 0:2015 1:2005
-connect 0 10 1 -> EADDRNOTAVAIL | 0:2015 1:2005
 shutdown 1 2 -> 0 | 0:2015 1:2015
 connect 0 10 1 -> EINPROGRESS | 0:201d 1:2015
 connect 0 10 1 -> ECONNREFUSED | 0:14 1:2015
@@ -5981,3 +5980,13 @@ connect 2 10 0 -> EINTR | 0:1 1:4 2:0
 shutdown 2 2 -> 0 | 0:1 1:4 2:1c
 join -> back: ECONNRESET | 0:1 1:4 2:14
 close 1 -> 0 | 0:1 2:14
+#376
+sock 0 2 1 1 -> 0 | 0:14
+listen 0 5 -> 0 | 0:0
+sock 1 2 1 0 -> 0 | 0:0 1:14
+connect 1 10 0 -> 0 | 0:1 1:4
+ep 1 0 0x80000005 -> 0 | 0:1 1:4
+epwait 0 -> 1 0:1 | 0:1 1:4
+bg epwait 1000 -> waits | 0:1 1:4
+shutdown 0 1 -> 0 | 0:1 1:4
+join -> back: 1 0:1 | 0:1 1:4

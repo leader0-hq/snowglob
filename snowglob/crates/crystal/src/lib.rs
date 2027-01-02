@@ -16,6 +16,8 @@ mod codec;
 mod creds;
 mod dispatch;
 mod exec;
+#[doc(hidden)]
+pub use exec::fuzz_elf;
 mod fasync;
 mod filter;
 mod ifaddr;
@@ -226,7 +228,7 @@ pub(crate) fn same_id() -> Option<&'static str> {
 impl Machine {
     pub fn new(mut fs: Fs, cfg: Config) -> Machine {
         fs.set_time(cfg.wall_ns as i64);
-        vfs::populate(&mut fs);
+        vfs::populate(&mut fs, &cfg.hostname);
         vfs::populate_sys(&mut fs, &cfg);
         let proc_ino = fs.resolve(snowglob_fs::ROOT, b"/proc", false, &Cred::root()).unwrap_or(0);
         if fs.limits().bytes == u64::MAX {

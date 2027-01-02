@@ -172,6 +172,32 @@ fn start_serve(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
     (ended.and_then(|e| e.code()), std::fs::read_to_string(&log).unwrap())
 }
 
+/// The real program: `--demo` gives keys to visitors, and 1.0 claims no isolation for strangers' code (docs/LIMITS.md, "Whose code"). Where
+/// others than this host reach it, the start says so, once. On this host alone, and without `--demo`, it doesn't (the controls).
+#[test]
+fn a_demo_that_others_reach_is_warned_of() {
+    let dir = std::env::temp_dir().join(format!("snowglob-e2e-demo-warning-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = |more: &[&str]| start_serve(&dir, &[more, &["--console"]].concat());
+    let warned = |text: &str| text.matches("not for strangers").count();
+    let (here, public) = (["--listen", "127.0.0.1:0"], ["--public-url", "https://snowglob.example.com"]);
+    let wide = [&["--listen", "0.0.0.0:0"][..], &["--listen", "127.0.0.1:0", "--proxy", "127.0.0.1"], &here];
+    for w in wide.map(|w| [w, &public].concat()) {
+        let (code, text) = start(&[&w[..], &["--demo"]].concat());
+        assert!(code.is_none() && warned(&text) == 1, "{w:?} with --demo: {code:?} {text}");
+        let (code, text) = start(&w);
+        assert!(code.is_none() && warned(&text) == 0, "control, {w:?} without --demo: {code:?} {text}");
+    }
+    for local in
+        [&[][..], &["--public-url", "http://localhost:8787"], &["--public-url", "http://127.0.0.1:8787"], &["--public-url", "http://[::1]"]]
+    {
+        let (code, text) = start(&[&here[..], local, &["--demo"]].concat());
+        assert!(code.is_none() && warned(&text) == 0, "control, on this host with {local:?}: {code:?} {text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The real program: a console that others can reach, on an address beyond this host or behind a proxy, needs `--public-url`, because
 /// only that says from which page a browser may use it; the start is refused without it, and says so. On this host alone it starts as
 /// before, and so does a server without the console (the controls).

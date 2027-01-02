@@ -528,19 +528,26 @@ impl Machine {
         self.drop_files(files);
         self.unlisten(family, net, &local);
     }
-    /// Is there a TCP connection between these two addresses already, whichever side it is seen from? One end of it may be closed.
-    fn same_ends(&self, id: u32, from: SocketAddr, to: SocketAddr) -> bool {
-        let Some(net) = self.socks.get(id).map(|s| s.net) else { return false };
+    /// May `id`, at `from`, connect to `to`? Not while an end of a TCP connection between the two is open at `from`. Where only the far
+    /// end is left, its partner closed, Linux's SYN resets that one and the connect goes on: `Some` is the socket to reset.
+    fn old_end(&self, id: u32, from: SocketAddr, to: SocketAddr) -> Result<Option<u32>, Errno> {
+        let Some(net) = self.socks.get(id).map(|s| s.net) else { return Ok(None) };
         let is = |a: &Addr, b: SocketAddr| matches!(a, Addr::Inet(a) if (plain(a.ip()), a.port()) == (plain(b.ip()), b.port()));
-        self.socks.iter().any(|(i, s)| {
-            i != id
-                && s.net == net
-                && s.family != UNIX
-                && s.ty == STREAM
-                && !s.listening
-                && !s.closed()
-                && (is(&s.local, from) && is(&s.remote, to) || is(&s.local, to) && is(&s.remote, from))
-        })
+        let mut old = None;
+        for (i, s) in self.socks.iter() {
+            if i == id || s.net != net || s.family == UNIX || s.ty != STREAM || s.listening || s.closed() {
+                continue;
+            }
+            let far = is(&s.local, to) && is(&s.remote, from);
+            // One whose partner is the host has its other end there.
+            if is(&s.local, from) && is(&s.remote, to) || far && s.peer != Peer::Gone {
+                return Err(Errno::EADDRNOTAVAIL);
+            }
+            if far {
+                old = Some(i);
+            }
+        }
+        Ok(old)
     }
     /// Queue a connected socket on listener `l`.
     fn enqueue(&mut self, l: u32, s: u32) {
@@ -1092,10 +1099,12 @@ impl K<'_> {
                 }
                 let from = self.my_end(id, x.ip())?;
                 // A port that was only now chosen is in no connection.
-                if self.s(id)?.bound != 0 && self.m.same_ends(id, from, (v4, x.port()).into()) {
-                    return Err(Errno::EADDRNOTAVAIL);
-                }
+                let old = if self.s(id)?.bound != 0 { self.m.old_end(id, from, (v4, x.port()).into())? } else { None };
                 self.called(id)?;
+                if let Some(old) = old {
+                    // Linux connects, or is refused, when it sends the SYN again, some milliseconds later. We do at once (docs/KNOWN_ISSUES.md).
+                    self.m.reset(old);
+                }
                 mine = Addr::Inet(from);
                 match self.m.lookup(net, LO, ty, from, (v4, x.port()).into()) {
                     Some(l) => l,
@@ -1268,6 +1277,13 @@ impl K<'_> {
             if rd {
                 // The end of listening: whoever waits is told, whoever was not accepted yet is turned away, and the socket can be used again.
                 self.m.stop_listening(id);
+            } else {
+                // Linux wakes who waits for news of it (`sk_state_change`): edge-triggered epoll tells what is still there once more.
+                // It sends no SIGIO for that, so not `stir`.
+                let s = self.s_mut(id)?;
+                (s.rgen, s.wgen) = (s.rgen.wrapping_add(1), s.wgen.wrapping_add(1));
+                self.m.wake_only(Chan::SockR(id));
+                self.m.wake_only(Chan::SockW(id));
             }
             return Ok(0);
         }
