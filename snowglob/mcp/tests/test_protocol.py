@@ -251,6 +251,36 @@ class OverHTTP(Case):
         self.assertTrue(self.raw(ours + b"Content-Length: 99999999\r\n\r\n").startswith(b"HTTP/1.1 413"))
         self.assertTrue(self.raw(b"GET / HTTP/1.1\r\nX: " + b"x" * 200_000 + b"\r\n\r\n").startswith(b"HTTP/1.1 431"))
 
+    def test_lines_end_in_cr_lf(self):
+        """A line of a chunked body ends where HTTP says and holds no control bytes but tab, nor does a header's value: whoever passes our
+        requests on must read the same end of each. The same rules as the server's own (crates/base-edge/src/http.rs)."""
+        a = self.client()
+        body = json.dumps(a.body("tools/list")).encode()
+        fields = {**a.headers("tools/list"), "Host": "localhost", "Connection": "close"}
+        head = b"POST /mcp HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields.items()).encode()
+        size = b"%x" % len(body)
+
+        def chunked(line=size + b"\r\n", end=b"0\r\n\r\n"):
+            return head + b"Transfer-Encoding: chunked\r\n\r\n" + line + body + b"\r\n" + end
+
+        def valued(value):
+            return head + b"X-Note: " + value + b"\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+
+        taken = {"plain": chunked(), "an extension": chunked(size + b";x=y\r\n"), "space before it": chunked(size + b" \t;x=\"a\tb\"\r\n"),
+                 "a trailer": chunked(end=b"0\r\nx: a\tb\r\n\r\n"), "a tab in a value": valued(b"a\tb")}
+        refused = {"LF after a size": chunked(size + b"\n"), "LF after an extension": chunked(size + b";x\n"),
+                   "LF after the last size": chunked(end=b"0\n\r\n"), "LF as the last line": chunked(end=b"0\r\n\n"),
+                   "LF after a trailer": chunked(end=b"0\r\nx: y\n\r\n"), "a trailer of spaces": chunked(end=b"0\r\n \r\n"),
+                   "space before a size": chunked(b" " + size + b"\r\n"), "space after a size": chunked(size + b" \r\n")}
+        for c in [*range(0x20), 0x7f]:
+            if c != 9:
+                refused[f"{c:#x} in an extension"] = chunked(size + b";x" + bytes([c]) + b"y\r\n")
+                refused[f"{c:#x} in a trailer"] = chunked(end=b"0\r\nx: a" + bytes([c]) + b"b\r\n\r\n")
+                refused[f"{c:#x} in a value"] = valued(b"a" + bytes([c]) + b"b")
+        got = {what: self.raw(data).split(b"\r\n")[0] for what, data in {**taken, **refused}.items()}
+        self.assertEqual({w: got[w] for w in taken}, {w: b"HTTP/1.1 200 OK" for w in taken})
+        self.assertEqual({w: got[w] for w in refused}, {w: b"HTTP/1.1 400 Bad Request" for w in refused})
+
     def status(self, head, more=b"", port=None):
         """The status of the answer to this head, and how long it took; the body never comes unless given."""
         t = time.monotonic()
