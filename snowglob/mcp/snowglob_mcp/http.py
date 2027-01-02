@@ -27,6 +27,8 @@ KEEPALIVE = 15.0
 IDLE = 120.0
 #: Seconds in which a new connection must have sent its first request's header.
 HELLO = 10.0
+#: What may stand in no line of a request (RFC 9110, 5.5): the control bytes but tab. Whoever is in front of us might end the line there.
+CONTROL = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 REASONS = {200: "OK", 202: "Accepted", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
            405: "Method Not Allowed", 411: "Length Required", 413: "Content Too Large", 429: "Too Many Requests", 431: "Request Header Fields Too Large"}
 
@@ -166,7 +168,7 @@ class Exchange:
         for line in rest:
             k, colon, v = line.partition(":")
             k = k.lower()
-            if not colon or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9a-z-]+", k):
+            if not colon or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9a-z-]+", k) or CONTROL.search(v.encode("latin-1")):
                 raise Stop(400, "malformed header")
             if k in headers and k in ("host", "origin", "authorization", "content-length", "transfer-encoding", "mcp-method",
                                       "mcp-name", "mcp-protocol-version"):
@@ -194,10 +196,14 @@ class Exchange:
             self.w.write(b"HTTP/1.1 100 Continue\r\n\r\n")
 
     async def line(self) -> bytes:
+        """The next line of a chunked body, without its CR LF: nothing else ends one."""
         try:
-            return await asyncio.wait_for(self.r.readline(), IDLE)
+            line = await asyncio.wait_for(self.r.readline(), IDLE)
         except ValueError:  # longer than the reader's limit
             raise Stop(431, "line too long") from None
+        if not line.endswith(b"\r\n") or CONTROL.search(line, 0, len(line) - 2):
+            raise Stop(400, "malformed chunked body")
+        return line[:-2]
 
     async def body(self) -> bytes:
         h = self.headers
@@ -208,8 +214,10 @@ class Exchange:
             out = bytearray()
             extra = 0  # what is neither the body nor its lengths
             while True:
-                line, _, extension = (await self.line()).partition(b";")
-                line = line.strip()
+                line, semicolon, extension = (await self.line()).partition(b";")
+                # Space and tab may stand before the `;` of an extension (RFC 9112, 7.1.1), nowhere else beside the size.
+                if semicolon:
+                    line = line.rstrip(b" \t")
                 extra += len(extension)
                 if extra > MAX_HEAD:
                     raise Stop(431, "too much between the chunks")
@@ -219,10 +227,13 @@ class Exchange:
                 if len(out) + n > MAX_BODY:
                     raise Stop(413, "request body too large")
                 if n == 0:
-                    while trailer := (await self.line()).strip():
+                    while trailer := await self.line():
                         extra += len(trailer)
                         if extra > MAX_HEAD:
                             raise Stop(431, "trailers too large")
+                        # Nobody reads them, but a line of spaces is no end.
+                        if not re.match(rb"[!#$%&'*+.^_`|~0-9a-zA-Z-]+:", trailer):
+                            raise Stop(400, "malformed chunked body")
                     break
                 self.hold(n)
                 out += await asyncio.wait_for(self.r.readexactly(n), IDLE)

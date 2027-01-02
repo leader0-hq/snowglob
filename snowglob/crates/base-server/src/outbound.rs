@@ -1040,7 +1040,7 @@ mod tests {
         };
         std::fs::remove_dir_all(&d).unwrap();
         if snowglob_net::walls::version().unwrap() < 1 {
-            return eprintln!("SKIPPED: this kernel has no Landlock");
+            return crate::not_run::not_run("this kernel has no Landlock");
         }
         assert_eq!(st, 1);
     }

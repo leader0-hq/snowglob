@@ -201,9 +201,17 @@ That is flake's frames, page map and slab on a heap backing, fs's codec, storage
 records, and flurry's CPU slots, guest memory copies, address spaces and page tracking without a confined process; the script
 lists each part it leaves out and why: system calls, memfd arenas, mmap and seccomp (all of dome), files, and tests too large
 for an interpreter. Where an instruction has no meaning for Miri (`rep movsb` in `flake/src/raw.rs`, the cycle counter), Miri
-runs a stand-in, and what the instruction does itself is not checked. Nothing has run under a sanitizer or a race checker. Each
-site of these areas, with the invariant it rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry
-points: [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md).
+runs a stand-in, and what the instruction does itself is not checked. Under AddressSanitizer, `scripts/sanitizers.py` (step
+`sanitizers` of `check.sh full` and the night job `sanitizers`) runs the unit tests of flake, fs, storage, base-sched and
+base-server, each by its exact name in a fresh process. ThreadSanitizer runs those of base-sched and base-server. Every skip is
+named with its reason and printed at the end; a zero-test result, an unexpected `NOT RUN`, or any report fails the run. Leak
+detection is off because arenas intentionally live until their process exits. AddressSanitizer sees what the compiler writes, not
+what an assembler instruction does: the copies and clears by `rep movsb` and `rep stosb` in `flake/src/raw.rs` run under it
+unchecked, so a wrong length or a freed page there is not reported. Planted use-after-free and data-race controls must
+be found. GCC's trapping UndefinedBehaviorSanitizer instruments dome's freestanding C stub, whose own tests then run it. These
+sets check the paths they execute, not every host call or every `unsafe` site. Each site of these areas, with the invariant it
+rests on and where that is checked: [UNSAFE.md](UNSAFE.md); the boundaries and entry points: [THREAT_MODEL.md](THREAT_MODEL.md),
+[ATTACK_SURFACE.md](ATTACK_SURFACE.md).
 
 ## 5. Known weaknesses and open findings
 

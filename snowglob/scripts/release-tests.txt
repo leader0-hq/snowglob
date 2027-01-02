@@ -13,6 +13,8 @@ not-here scripts/land-test.py # the landing process stays in the private reposit
 - review3_shared tests/review3_shared.rs idle # a case that other tests start
 - review3_shared tests/review3_shared.rs one # a case that other tests start
 - review3_shared tests/review3_shared.rs returns # a case that another test starts
+- sanitizer tests/sanitizer.rs tests::address_sanitizer_finds_a_use_after_free # a planted fault run only by scripts/sanitizers.py
+- sanitizer tests/sanitizer.rs tests::thread_sanitizer_finds_a_data_race # a planted fault run only by scripts/sanitizers.py
 - second tests/second.rs one # a case that other tests start
 - server_stops tests/server_stops.rs a_stop_that_is_cut_short # a measurement
 - server_stops tests/server_stops.rs what_a_crash_takes_back # a measurement
