@@ -18,7 +18,7 @@ The addresses from which a confined process may stop are found in its code by th
 ## Controls
 
 * **Built into the product** ([planted.patch](planted.patch), by hand): a helper that looks at start and length but not at their sum, filters that forget the architecture (`Filter::default` in crates/dome/src/walls.rs, since the walls were one crate), a stop that is let through from any address. Captured and proven like the real one, all three are found, each with a call that shows it.
-* **`run.sh plant`** (step `filters-planted`): 35 faults in the captured programs, five in the descriptors, two in the names of threads, seven in the translation, two in the list of calls that no filter sees. All are found.
+* **`run.sh plant`** (step `filters-planted`): 38 faults in the captured programs, five in the descriptors, two in the names of threads, seven in the translation, two in the list of calls that no filter sees. All are found.
 * The table is checked as well: a line behind one that always decides is an error.
 
 ## What came out

@@ -41,9 +41,20 @@ let IPPROTO_UDP = 17
 let KIND = 0xf
 let SOCK_STREAM = 1
 let SOCK_DGRAM = 2
-# Of getsockopt and setsockopt: a descriptor for the process at the other end of a socket.
-let SO_PASSPIDFD = 76
+# Of getsockopt: a descriptor for the process at the other end of a socket.
 let SO_PEERPIDFD = 77
+# Of setsockopt, a level and the names there.
+let SOL_SOCKET = 1
+let SO_REUSEADDR = 2
+let SO_LINGER = 13
+let SO_RCVTIMEO = 20
+let SO_SNDTIMEO = 21
+let TCP_NODELAY = 1
+let IPPROTO_IP = 0
+let IP_RECVERR = 11
+let IPPROTO_IPV6 = 41
+let IPV6_RECVERR = 25
+let IPV6_V6ONLY = 26
 let F_DUPFD = 0
 let F_GETFD = 1
 let F_SETFL = 4
@@ -128,8 +139,9 @@ allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 
 # Sockets: the internet, and pairs. No name of a Unix socket can be reached with these.
 allow: bind listen connect getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
-refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
-allow: getsockopt setsockopt
+allow: getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO or low(a2) == SO_REUSEADDR)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY) or (low(a1) == IPPROTO_IP and low(a2) == IP_RECVERR) or (low(a1) == IPPROTO_IPV6 and (low(a2) == IPV6_RECVERR or low(a2) == IPV6_V6ONLY))
+refuse ENOPROTOOPT: setsockopt
 allow: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and ((low(a1) & KIND == SOCK_STREAM and (low(a2) == 0 or low(a2) == IPPROTO_TCP)) or (low(a1) & KIND == SOCK_DGRAM and (low(a2) == 0 or low(a2) == IPPROTO_UDP)))
 refuse EPROTONOSUPPORT: socket if (low(a0) == AF_INET or low(a0) == AF_INET6) and (low(a1) & KIND == SOCK_STREAM or low(a1) & KIND == SOCK_DGRAM)
 refuse EAFNOSUPPORT: socket
@@ -182,8 +194,9 @@ otherwise kill
 allow: pread64
 allow: read write readv writev close shutdown sendto recvfrom recvmsg accept4 getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
-refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
-allow: getsockopt setsockopt
+allow: getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY)
+refuse ENOPROTOOPT: setsockopt
 allow: epoll_ctl epoll_pwait epoll_wait poll ppoll
 allow: mmap if low(a2) & PROT_EXEC == 0 and low(a3) & MAP_ANONYMOUS != 0
 allow: mprotect if low(a2) & PROT_EXEC == 0
@@ -223,7 +236,9 @@ allow: mmap mprotect munmap madvise mremap brk memfd_create mincore msync
 refuse ENOSYS: membarrier clone3
 allow: read write readv writev pread64 pwrite64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg accept accept4 copy_file_range
 allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 dup dup2 dup3 lseek fcntl ioctl
-allow: socket socketpair bind listen connect getsockname getpeername getsockopt setsockopt
+allow: socket socketpair bind listen connect getsockname getpeername getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO or low(a2) == SO_REUSEADDR)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY) or (low(a1) == IPPROTO_IP and low(a2) == IP_RECVERR) or (low(a1) == IPPROTO_IPV6 and (low(a2) == IPV6_RECVERR or low(a2) == IPV6_V6ONLY))
+refuse ENOPROTOOPT: setsockopt
 allow: openat open mkdir mkdirat unlink unlinkat rmdir rename renameat renameat2 linkat fsync fdatasync fallocate ftruncate flock fadvise64
 allow: getdents64 stat lstat fstat newfstatat statx access faccessat faccessat2 readlink readlinkat getcwd statfs fstatfs
 allow: futex exit exit_group sched_yield set_robust_list rseq restart_syscall set_tid_address arch_prctl
@@ -245,8 +260,9 @@ allow: epoll_create1 epoll_ctl epoll_pwait epoll_wait poll ppoll eventfd2 pipe2 
 # It has its listener. It makes no socket, not even to look somebody up.
 allow: getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
-refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
-allow: getsockopt setsockopt
+allow: getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO or low(a2) == SO_REUSEADDR)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY)
+refuse ENOPROTOOPT: setsockopt
 refuse EAFNOSUPPORT: socket
 allow: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM and low(a2) == 0
 refuse EPROTONOSUPPORT: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM
@@ -290,8 +306,9 @@ role front-door: front door http
 otherwise kill
 allow: read write readv writev close shutdown sendto recvfrom sendmsg recvmsg accept4 getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
-refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
-allow: getsockopt setsockopt
+allow: getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY)
+refuse ENOPROTOOPT: setsockopt
 allow: epoll_ctl epoll_pwait epoll_wait poll ppoll lseek
 allow: openat if low(a2) & (ACCESS | O_TRUNC | O_CREAT) == 0
 allow: open if low(a1) & (ACCESS | O_TRUNC | O_CREAT) == 0
@@ -327,8 +344,9 @@ otherwise kill
 allow: read write readv writev pread64 close shutdown sendto recvfrom sendmsg sendmmsg recvmsg poll ppoll lseek
 allow: connect bind getsockname getpeername
 refuse ENOPROTOOPT: getsockopt if low(a2) == SO_PEERPIDFD
-refuse ENOPROTOOPT: setsockopt if low(a2) == SO_PASSPIDFD
-allow: getsockopt setsockopt
+allow: getsockopt
+allow: setsockopt if (low(a1) == SOL_SOCKET and (low(a2) == SO_RCVTIMEO or low(a2) == SO_SNDTIMEO or low(a2) == SO_LINGER)) or (low(a1) == IPPROTO_TCP and low(a2) == TCP_NODELAY) or (low(a1) == IPPROTO_IP and low(a2) == IP_RECVERR) or (low(a1) == IPPROTO_IPV6 and (low(a2) == IPV6_RECVERR or low(a2) == IPV6_V6ONLY))
+refuse ENOPROTOOPT: setsockopt
 allow: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM and low(a2) == 0
 refuse EPROTONOSUPPORT: socketpair if low(a0) == AF_UNIX and low(a1) & KIND == SOCK_STREAM
 kill: socketpair if low(a0) == AF_UNIX

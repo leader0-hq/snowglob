@@ -93,8 +93,8 @@ fn filter() -> Filter {
     // Threads, not processes. The flags of clone3 cannot be seen from here; without it libraries use clone.
     on(SYS_clone3, &[ret(errno(ENOSYS))]);
     on(SYS_clone, &[load(arg(0)), has(CLONE_THREAD as u32, 0, 1), ret(ALLOW), ret(KILL)]);
-    // SO_PASSPIDFD and SO_PEERPIDFD: a descriptor of the process at the other end, which is our kernel. Refused as by a host before 6.5.
-    on(SYS_setsockopt, &[load(arg(2)), is(76, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);
+    // SO_PEERPIDFD: a descriptor of the process at the other end, which is our kernel. Refused as by a host before 6.5, and so is
+    // SO_PASSPIDFD, which is not among the options (below).
     on(SYS_getsockopt, &[load(arg(2)), is(77, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);
     // No new code, neither in memory nor from files: `libraries` has loaded what name resolution needs.
     on(SYS_mprotect, &[load(arg(2)), has(PROT_EXEC as u32, 0, 1), ret(errno(EACCES)), ret(ALLOW)]);
@@ -110,6 +110,8 @@ fn filter() -> Filter {
     on(SYS_sched_getaffinity, &[load(arg(0)), is(0, 1, 0), ret(errno(ENOSYS)), ret(ALLOW)]);
     // musl asks for it with its first thread, and does without.
     on(SYS_membarrier, &[ret(errno(ENOSYS))]);
+    // SO_LINGER for a connection that is to end with a reset.
+    option_rules(&mut f, &[WAITS, NAMES, &[(SOL_SOCKET, SO_LINGER)]]);
     // F_SETOWN and F_SETSIG would make a descriptor send any signal to anybody.
     f.only(SYS_fcntl, 1, [F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_SETFL, F_DUPFD_CLOEXEC].map(|c| c as u32), KILL);
     f.only(SYS_prctl, 0, [PR_SET_NAME as u32], errno(EINVAL));
@@ -411,6 +413,15 @@ mod tests {
         let left = crate::others::left_open(&|f| forked(f), &[("broker", &walls)]);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(left, [""; 0]);
+    }
+    /// Those that it sets itself, and those that the C library sets when it looks for a name.
+    #[test]
+    fn a_socket_has_the_options_that_we_set_and_no_others() {
+        let dir = std::env::temp_dir().join(format!("snowglob-net-options-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = crate::others::options(&|f| forked(f), &|| _ = enter(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(got, [(0, 11), (1, 13), (1, 20), (1, 21), (6, 1), (41, 25), (41, 26)]);
     }
     #[test]
     fn files() {

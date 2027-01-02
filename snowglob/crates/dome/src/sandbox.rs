@@ -178,6 +178,8 @@ enum Maps {
 }
 /// What a descriptor may be asked for. F_SETOWN and F_SETSIG are not here: they make it send any signal to anybody.
 const FCNTL: [i32; 6] = [F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_SETFL, F_DUPFD_CLOEXEC];
+/// The standard library sets it on every socket that is to listen.
+const LISTENS: &Options = &[(SOL_SOCKET, SO_REUSEADDR)];
 /// `own`: of a server, which may do what the native engine needs.
 fn install(lists: &[&[c_long]], maps: Maps, own: bool) -> io::Result<()> {
     let mut f = Filter::default();
@@ -214,11 +216,12 @@ fn install(lists: &[&[c_long]], maps: Maps, own: bool) -> io::Result<()> {
             Maps::Plain => [load(arg(2)), has(x, 2, 0), load(arg(3)), has(MAP_ANONYMOUS as u32, 1, 0), ret(KILL), ret(ALLOW)],
         },
     );
-    // SO_PEERPIDFD and SO_PASSPIDFD (Linux 6.5) give a descriptor of the process at the other end: for a server that is the front. No
-    // call here uses one, but nobody needs it. The error is that of older kernels.
-    for (nr, option) in [(SYS_getsockopt, 77), (SYS_setsockopt, 76)] {
-        f.on(nr, &[load(arg(2)), is(option, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);
-    }
+    // SO_PEERPIDFD (Linux 6.5) gives a descriptor of the process at the other end: for a server that is the front. No call here uses
+    // one, but nobody needs it. The error is that of older kernels. SO_PASSPIDFD, which does the same, is not among the options below.
+    f.on(SYS_getsockopt, &[load(arg(2)), is(77, 0, 1), ret(errno(ENOPROTOOPT)), ret(ALLOW)]);
+    let listens: &Options = if maps == Maps::Files { LISTENS } else { &[] };
+    let names = if maps == Maps::Files && own { NAMES } else { &[] };
+    option_rules(&mut f, &[WAITS, listens, names]);
     // SAFETY: a plain call.
     f.only(SYS_tgkill, 0, [unsafe { getpid() } as u32], KILL);
     // Other processes of our user are other tenants' kernels, so what names a process names this one. That holds for questions too: the
@@ -701,7 +704,8 @@ pub mod pull {
         // What the C library's loader and the helper do before their filter: map the program's libraries, set limits, put up
         // Landlock and then the filter.
         f.allow(&[SYS_mmap, SYS_mprotect, SYS_prctl, SYS_prlimit64, SYS_landlock_create_ruleset, SYS_landlock_add_rule]);
-        f.allow(&[SYS_landlock_restrict_self, SYS_socket, SYS_socketpair, SYS_fcntl, SYS_ioctl, SYS_getsockopt, SYS_setsockopt]);
+        f.allow(&[SYS_landlock_restrict_self, SYS_socket, SYS_socketpair, SYS_fcntl, SYS_ioctl, SYS_getsockopt]);
+        option_rules(&mut f, &[WAITS, LISTENS, NAMES]);
         f.allow(&[SYS_tgkill, SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep, SYS_sched_getaffinity, SYS_setpriority]);
         f.allow(&[SYS_sched_getparam, SYS_sched_getscheduler, SYS_mincore, SYS_msync]);
         // The helper looks whether it holds capabilities, and gives up what it holds: neither call can give any.
@@ -1594,6 +1598,36 @@ mod tests {
             );
         }
         std::fs::remove_file(&p).unwrap();
+    }
+    /// Of the options of a socket a process sets those that our code and the C library set, and no other. The control is a process without walls.
+    #[test]
+    fn a_socket_has_the_options_that_we_set_and_no_others() {
+        if !alone_here("a_socket_has_the_options_that_we_set_and_no_others") {
+            return;
+        }
+        let of = |wall: &dyn Fn()| others::options(&|f| child(f), wall);
+        assert_eq!(of(&|| ()).len(), 300 * 300, "without walls");
+        let server = || _ = process(Role::Server, &[], &host_files(Role::Server)).unwrap();
+        let front = || _ = process(Role::Front, &[], &host_files(Role::Front)).unwrap();
+        // Timeouts, and no wait for more to send; before them what the C library asks when it looks for a name, and what a listener gets.
+        let resolver = [(0, 11), (41, 25), (41, 26)];
+        let (reuse, often) = ((1, 2), [(1, 20), (1, 21), (6, 1)]);
+        let sorted = |mut l: Vec<(u32, u32)>| {
+            l.sort_unstable();
+            l
+        };
+        assert_eq!(of(&server), sorted([&often[..], &[reuse], &resolver].concat()), "a server");
+        assert_eq!(of(&front), sorted([&often[..], &[reuse]].concat()), "the front");
+        let guest = || {
+            server();
+            guest_thread();
+        };
+        assert_eq!(of(&guest), often, "a thread that runs guests");
+        let route = || {
+            front();
+            route_thread();
+        };
+        assert_eq!(of(&route), often, "a thread that reads from clients");
     }
     /// Everything we know that reaches another process of the same user, such as another tenant's kernel, by a number or a
     /// name. Each works without the walls, so it is the walls that hold.
