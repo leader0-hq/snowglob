@@ -19,6 +19,7 @@ use snowglob_flake::{cold, Frame, PAGE_SIZE};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -42,7 +43,17 @@ pub fn serve(input: &mut impl Read, output: &mut impl Write) -> i32 {
 
 /// The same, for a job that was read already: pull it and answer.
 pub fn serve_job(job: &Job, output: &mut impl Write) -> i32 {
-    let reply = match pull_job(job) {
+    serve_job_inner(job, output, None)
+}
+
+/// Serve one job with interface addresses captured before the caller's walls were installed.
+#[doc(hidden)]
+pub fn serve_job_with_own(job: &Job, output: &mut impl Write, own: Vec<IpAddr>) -> i32 {
+    serve_job_inner(job, output, Some(own))
+}
+
+fn serve_job_inner(job: &Job, output: &mut impl Write, own: Option<Vec<IpAddr>>) -> i32 {
+    let reply = match pull_job(job, own) {
         Ok(a) => Reply::Image(a),
         Err(e) => Reply::Failed(e),
     };
@@ -141,7 +152,7 @@ impl snowglob_fs::PageSink for Refer<'_> {
     }
 }
 
-fn pull_job(job: &Job) -> Result<Answer> {
+fn pull_job(job: &Job, own: Option<Vec<IpAddr>>) -> Result<Answer> {
     let path = job.unpack.join(&job.nonce);
     let file = open_page_file(&path)?;
     let sink = Sink::new(file);
@@ -150,7 +161,7 @@ fn pull_job(job: &Job) -> Result<Answer> {
     // nothing of the image is held in memory twice while it is made.
     req.spill = Some((Arc::new(sink.clone()) as Arc<dyn Spill>, 0));
     req.progress = None;
-    let (image, config) = crate::pull_raw(&req)?;
+    let (image, config) = crate::pull_raw_with_own(&req, own)?;
     let (fs, places) = (image.fs, sink.0.places.read().unwrap_or_else(|e| e.into_inner()).clone());
     let mut meta = Vec::new();
     fs.encode_pages(None, &mut meta, &mut Refer(&sink));

@@ -59,7 +59,7 @@ Common: --slots N (1 to 1024)   --durability delta|acked|off   --expose IP
         --restrict-branch-speculation (serve: for the processes that run guest code; for hosts with several tenants; slower)
 
 SNOWGLOB_DOCKER_MIRROR=HOST fetches Docker Hub's public images from a mirror you trust, such as mirror.gcr.io
-SNOWGLOB_PROXY_GUARDS=1 behind an HTTPS proxy that refuses private addresses itself: also take images from registries whose names only the proxy can look up";
+SNOWGLOB_PROXY_GUARDS=1 behind an HTTPS proxy that refuses private addresses itself: also take images from registries, token servers and blob hosts whose names only the proxy can look up";
 
 struct Args(Vec<String>);
 impl Args {

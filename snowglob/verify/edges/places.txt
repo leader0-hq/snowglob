@@ -166,9 +166,9 @@ base-server/pull.rs | 1 | from the starter of image helpers, which reads no imag
     let (n, fd) = crate::front::recv(control, &mut b).ok_or_else(gone)?;
 base-server/util.rs | 1 | a queue between our own threads
     pub fn recv(&self, timeout: Duration) -> Option<T> {
-net/addr.rs | 1 | from the host kernel
+flake/addr.rs | 1 | from the host kernel
     let a = i.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
-net/addr.rs | 1 | from the host kernel
+flake/addr.rs | 1 | from the host kernel
     let a = i.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
 net/broker.rs | 1 | wakes our own thread
     let (wake, waker) = UnixStream::pair()?;

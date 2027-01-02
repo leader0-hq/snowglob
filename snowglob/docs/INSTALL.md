@@ -228,6 +228,14 @@ public images from a mirror; one on a private address has to be added as above.
 
 **Behind a proxy** set `HTTPS_PROXY` and `NO_PROXY` for the server.
 
+* The server looks up every host that an image comes from: the registry, its token server and where its blobs lie. One at a private
+  address is refused.
+* Where only the proxy can look up names of the internet, nobody has checked such a name. Then the server takes by name the well-known
+  registries, your mirror and what you added with `snowglob registry add`, but not the other hosts that these send it to. Most send it
+  to some (Docker Hub to `auth.docker.io` for a token), so the image is refused, and the error names the host.
+* If the proxy itself refuses private addresses, say so with `SNOWGLOB_PROXY_GUARDS=1` in the server's environment. Then those hosts are
+  taken too. Don't set it for a proxy that would connect to your own network.
+
 ## When it does not start
 
 | you see | do |

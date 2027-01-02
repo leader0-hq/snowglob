@@ -227,12 +227,11 @@ away). Of the severity-A points that the 25 December version of this page named,
 below); points of the outside reviews that this page never named were not checked again for it. In 1.0, strangers
 get neither `--multi` nor `--demo` (decided on 2 January 2027, for the two reasons named here).
 
-- **Rows 1 to 8 of `SECURITY_FINDINGS.md`:** with `--multi` the tenants' limits together can exceed the host's memory (1); one
+- **Rows 1 to 7 of `SECURITY_FINDINGS.md`:** with `--multi` the tenants' limits together can exceed the host's memory (1); one
   log buffer for the whole server, without a share per session (2); the tree store's check of a change by instruction count
   (3) and its compaction on a full disk under its lock (4); a log whose first record is torn and whose `wal-end` is empty gets a
   new number (5); without `--public-url` the console's `Origin` check compares the host and not the scheme (6); a flood of
-  unknown keys slows other tenants' sign-in of a new key (7); behind a proxy without a name service of its own, a well-known
-  registry's redirects aren't checked locally (8).
+  unknown keys slows other tenants' sign-in of a new key (7).
 - **Not decided by the code and its tests** (points of the first outside review that no test compares with Linux, and that
   were not run for this page):
   - K4, in part: the shifts by 32 and more in a filter program given in the X register (a shift by a constant of 32 or more is

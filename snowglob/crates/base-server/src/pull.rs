@@ -430,6 +430,15 @@ pub fn helper_main() -> i32 {
     if job.req.images.is_some() {
         job.req.images = images.or(job.req.images.take());
     }
+    // The helper's filter refuses netlink, so capture the interface addresses before installing it.
+    let own = match snowglob_flake::own_addresses() {
+        Ok(addresses) => addresses,
+        Err(e) => {
+            let e = snowglob_mold::Error::Io(format!("cannot list this host's addresses: {e}"));
+            snowglob_mold::helper::tell(&e, &mut link);
+            return 1;
+        }
+    };
     let r = &job.req;
     let limits = pull::Limits {
         // The pull gives up by itself at its own deadline; this is the backstop after it.
@@ -453,7 +462,7 @@ pub fn helper_main() -> i32 {
             return 1;
         }
     }
-    snowglob_mold::helper::serve_job(&job, &mut link)
+    snowglob_mold::helper::serve_job_with_own(&job, &mut link, own)
 }
 
 #[cfg(test)]
