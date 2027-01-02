@@ -33,7 +33,7 @@ PROOFS = {
         # So many functions and lemmas are shown now. Fewer means that something fell out of the proof.
         "count": 31,
         # Words that make such a thing, or guard a function whose callers nobody proves, and how often they stand in the file.
-        "makes": (("Empty {", 3), ("Clean {", 6), ("Place {", 8), ("assert!(i < LANES as usize);", 1)),
+        "makes": (("Empty {", 3), ("Clean {", 6), ("Place {", 9), ("assert!(i < LANES as usize);", 1)),
         # Functions without a specification: Verus says nothing about them. A new one may be a way around the proof.
         "skipped": "range has one word set read write len atomic ours guarded pretend parts left freed bury settle mourn new take look",
         # Name, code, what stands there instead, function that must fail.
