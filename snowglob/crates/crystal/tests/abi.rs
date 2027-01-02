@@ -382,6 +382,12 @@ fn a_netlink_type_beyond_the_last_is_refused() {
 fn errors_of_route_netlink_are_as_in_linux() {
     against_linux("nl_errors")
 }
+/// A change by netlink needs the rights of who opened the socket, too, as on Linux, unless the message names an address.
+/// Ours looked at the sender alone.
+#[test]
+fn a_change_by_netlink_needs_the_rights_of_the_opener() {
+    against_linux("nl_opener")
+}
 /// A change of a link that names nothing to change must not take lo down under the programs that use it.
 #[test]
 fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
