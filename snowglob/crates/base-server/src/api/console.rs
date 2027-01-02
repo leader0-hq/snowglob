@@ -17,6 +17,11 @@ impl Api {
                 }
                 let key = token.and_then(|t| hub.auth.lookup(&t)).filter(|k| k.expires_unix.is_none());
                 let Some(key) = key else {
+                    // Another tenant's key, maybe: a browser signs in on the connection on which it has loaded the page.
+                    if hub.cfg.behind_front && c.served > 0 {
+                        c.close();
+                        return Some(Err((421, NOT_THIS_CONNECTION.into())));
+                    }
                     // No pause: it would hold a thread that others need, and a key has 192 random bits. Nobody guesses one.
                     return Some(fail(401, "that is not a valid token"));
                 };
@@ -28,9 +33,18 @@ impl Api {
                 let mut mine: Vec<_> = l.iter().filter(|(_, v)| v.0 == key.id).map(|(h, v)| (v.2, *h)).collect();
                 mine.sort_unstable();
                 for (_, h) in &mine[..mine.len().saturating_sub(SIGN_INS - 1)] {
-                    l.remove(h);
+                    self.sign_out(&mut l, h);
                 }
-                l.insert(sha256(cookie.as_bytes()), (key.id.clone(), now + COOKIE_LIFE, self.signed_in.fetch_add(1, Relaxed)));
+                // The front remembers no more of one tenant.
+                while l.len() >= crate::front::SIGNED_IN_MAX {
+                    let Some(oldest) = l.iter().min_by_key(|(_, v)| v.2).map(|(h, _)| *h) else { break };
+                    self.sign_out(&mut l, &oldest);
+                }
+                let h = sha256(cookie.as_bytes());
+                if self.front.get().is_some_and(|f| !f.signed_in(&h, &key.hash)) {
+                    return Some(fail(503, "the server is busy; sign in again"));
+                }
+                l.insert(h, (key.id.clone(), now + COOKIE_LIFE, self.signed_in.fetch_add(1, Relaxed)));
                 drop(l);
                 let v = format!(
                     "{COOKIE}={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={COOKIE_LIFE}{}",
@@ -47,7 +61,11 @@ impl Api {
                     return Some(fail(403, "cross-origin request refused"));
                 }
                 if let Some(Shown::Cookie(v)) = shown(req) {
-                    lock(&self.logins).remove(&sha256(v.as_bytes()));
+                    self.sign_out(&mut lock(&self.logins), &sha256(v.as_bytes()));
+                }
+                // The connection belongs to the tenant that was signed in.
+                if hub.cfg.behind_front {
+                    c.close();
                 }
                 let v = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}", secure(req, hub.cfg.public.as_deref()));
                 c.json_with(200, &[("Set-Cookie", v)], &obj! {"ok" => true});

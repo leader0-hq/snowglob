@@ -140,14 +140,14 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone` |
+| `hear_some` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone`, `what_a_worker_says_of_sign_ins_is_counted_and_bounded` |
 | `spawn` | block | `9c99924a` | only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_front_and_the_starter_may_do_only_their_work` |
 | `starter` | block | `99bd1653` | a child we have not waited for, so its id is still its own | by reading only |
 | `send_frame` | block | `442f1c1b` | a valid descriptor and buffer | by reading only |
 | `send_frame` | block | `407c9a35` | a valid descriptor | by reading only |
 | `send` | block | `a1918711` | the message refers only to locals that live across the call, and the control buffer holds one descriptor | by reading only; exercised by `of_descriptors_cut_short_none_is_taken` |
 | `recv` | block | `9bfcf126` | as in `send`; a descriptor received is new and owned once | by reading only; exercised by `of_descriptors_cut_short_none_is_taken`, `a_gone_workers_descriptors_are_closed` (they look at descriptors that leak, not at one owned twice) |
-| `tell` | block | `19e87789` | a valid descriptor and buffer. Not to wait for the front: it reads the next | by reading only |
+| `say_word` | block | `b847d231` | a valid descriptor and a buffer of `REPORT` bytes | by reading only |
 | `run` | block | `6fbfa3c0` | no other thread runs yet, so the child may do anything the parent may | by reading only |
 | `run` | block | `dfd676eb` | one valid entry. Without events it reports only that the other side is gone | by reading only |
 

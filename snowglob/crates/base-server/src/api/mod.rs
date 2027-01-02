@@ -31,6 +31,7 @@ const MAX_TEMPLATES: usize = 32;
 const COOKIE_LIFE: u64 = 7 * 86_400;
 /// Sign-ins of one key that are kept; a newer one signs the oldest out.
 const SIGN_INS: usize = 16;
+const NOT_THIS_CONNECTION: &str = "this connection belongs to another key; use a new connection";
 /// Visitors with a demo key at one time.
 const DEMO_KEYS: usize = 256;
 const DEMO_LIFE: Duration = Duration::from_secs(300);
@@ -46,6 +47,8 @@ pub struct Api {
     /// Of a cookie's hash: the key, until when, and the number of the sign-in, which grows.
     logins: Mutex<HashMap<[u8; 32], (String, u64, u64)>>,
     signed_in: AtomicU64,
+    /// Behind the front, which hands on a cookie only while it counts: where it hears that.
+    front: std::sync::OnceLock<crate::front::ToFront>,
     /// Name of a demo session -> id of the token that made it, and of the session: the name can be somebody else's by now.
     demo: Mutex<HashMap<String, (String, u64)>>,
     /// Id of a demo token -> where it was asked for.
@@ -127,6 +130,7 @@ impl Api {
             hub,
             logins: Mutex::default(),
             signed_in: AtomicU64::new(0),
+            front: Default::default(),
             demo: Mutex::default(),
             visitors: Mutex::default(),
             last_burst: Mutex::default(),
@@ -138,6 +142,18 @@ impl Api {
             a.sweep();
         })?;
         Ok(a)
+    }
+    /// From now on the front is told who signs in and out. To be said before the first client is let in.
+    pub fn tell_front(&self, to: crate::front::ToFront) {
+        let _ = self.front.set(to);
+    }
+    /// This sign-in is over. The front hears it while the sign-ins are held, so that it hears of all in their order.
+    fn sign_out(&self, logins: &mut HashMap<[u8; 32], (String, u64, u64)>, cookie: &[u8; 32]) {
+        if logins.remove(cookie).is_some() {
+            if let Some(f) = self.front.get() {
+                f.signed_out(cookie);
+            }
+        }
     }
     /// Remove sessions of expired demo tokens; keep the key file's counters fresh.
     fn sweep(&self) {
@@ -153,7 +169,9 @@ impl Api {
             }
             lock(&self.demo).remove(&s);
         }
-        lock(&self.logins).retain(|_, l| l.1 > now_s());
+        let mut l = lock(&self.logins);
+        let over: Vec<[u8; 32]> = l.iter().filter(|(_, l)| l.1 <= now_s()).map(|(c, _)| *c).collect();
+        over.iter().for_each(|c| self.sign_out(&mut l, c));
     }
     pub fn handle<S: Read + Write>(&self, req: Request, c: &mut Conn<S>) {
         let t0 = Instant::now();
@@ -279,7 +297,7 @@ impl Api {
         self.identify(req).map_err(|e| {
             if e.0 == 401 && self.hub.cfg.behind_front && served > 0 {
                 // Connections are bound to the tenant of their first request.
-                return (421, "this connection belongs to another key; use a new connection".into());
+                return (421, NOT_THIS_CONNECTION.into());
             }
             e
         })

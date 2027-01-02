@@ -11,7 +11,8 @@
 //!
 //! The front alone sees all workers, so it splits the host's memory and limit for tasks among them (crates/base-sched/src/split.rs):
 //! each says what it holds and needs, 24 bytes, every `ROUND`, and each gets limits back. A worker starts only if there is room for
-//! what one holds and needs at least. Whatever a worker writes is hostile: it is clamped there, read once a round and no more than `HEARD` of it, without
+//! what one holds and needs at least. Workers also say who signs in to the console and out (`SIGNED_IN`), so that a cookie that is over reaches
+//! none of them; before the front believes a cookie it reads what came until then. Whatever a worker writes is hostile: it is clamped there, read once a round and no more than `HEARD` of it, without
 //! waiting, and a descriptor that comes with it is never taken (`recv` without a place for one). Besides, the front reads what Linux
 //! shows of each worker in /proc/PID/status, which the starter opens for it, since the front may read no /proc but its own: a worker
 //! is taken to hold no less than that, and no more than it was given last (`split::worth`).
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::foreign::Foreign;
 use crate::http::Pool;
-use crate::util::{lock, random};
+use crate::util::{lock, random, sha256};
 pub use snowglob_base_edge::front::{tag, tenant_dir, Tenants, TAG};
 
 struct Worker {
@@ -65,6 +66,8 @@ struct View {
     task_sent: Arc<AtomicU64>,
     task_given: Arc<AtomicU64>,
     task_pending: Arc<AtomicU64>,
+    /// Who is signed in to its console. Whoever reads the link holds it, so that what was sent counts in its order.
+    logins: Arc<Mutex<Logins>>,
     /// Its link is closed: it holds nothing any more. Not what it says, which may be 0 while it holds much.
     gone: Arc<AtomicBool>,
 }
@@ -137,20 +140,45 @@ pub struct Report {
     pub seq: u64,
     pub share: u64,
 }
-const REPORT: usize = 32;
+/// What a worker sends is always this long: a kind, and two times 32 bytes.
+const REPORT: usize = 72;
+/// The numbers of a `Report`, in the first 32 bytes.
+const HOLDS: u64 = 0;
+/// A sign-in to the console: the SHA-256 of the cookie, and of the key it was made with.
+const SIGNED_IN: u64 = 1;
+/// The cookie with this SHA-256 is over.
+const SIGNED_OUT: u64 = 2;
+fn word_frame(kind: u64, a: &[u8; 32], b: &[u8; 32]) -> [u8; REPORT] {
+    let mut f = [0; REPORT];
+    f[..8].copy_from_slice(&kind.to_le_bytes());
+    f[8..40].copy_from_slice(a);
+    f[40..].copy_from_slice(b);
+    f
+}
 fn report_frame(r: &Report) -> [u8; REPORT] {
-    let mut b = [0; REPORT];
+    let mut b = [0; 32];
     for (to, n) in b.chunks_exact_mut(8).zip([r.memory, r.needed, r.seq, r.share]) {
         to.copy_from_slice(&n.to_le_bytes());
     }
-    b
+    word_frame(HOLDS, &b, &[0; 32])
 }
-/// How much of what a worker said since the last round is read at most, bytes. A worker writes one whole report at a time, which
+/// Sign-ins of one tenant that count at a time. A worker signs the oldest out for a newer one; of one that doesn't, the front remembers no more.
+pub const SIGNED_IN_MAX: usize = 4096;
+/// The console's sign-ins of one tenant, by the word of its worker: SHA-256 of a cookie -> that of its key.
+type Logins = HashMap<[u8; 32], [u8; 32]>;
+/// Of each link, so many times `HEARD` are read at most before a cookie is looked up. More than one worker's socket holds of whole messages.
+const CATCH_UP: usize = 16;
+/// How much of what a worker said since the last round is read at most, bytes. A worker writes one whole message at a time, which
 /// the kernel keeps together, so this being a multiple of `REPORT` keeps the order; one that writes otherwise only confuses itself.
 const HEARD: usize = REPORT * 128;
 /// The last of what a worker said since the last round, clamped to `cap`: 0 once it is gone, its last word if it said nothing.
 /// Whether it is gone: a worker that is there may say 0 as well, and is still taken at what Linux shows of it.
-fn hear(from: &UnixStream, said: &AtomicU64, needed: &AtomicU64, seq: &AtomicU64, ack: &AtomicU64, cap: u64) -> bool {
+fn hear(v: &View, cap: u64) -> bool {
+    hear_some(v, &mut lock(&v.logins), cap).0
+}
+/// The same for who holds `logins` already, and whether there may be more to read.
+fn hear_some(v: &View, logins: &mut Logins, cap: u64) -> (bool, bool) {
+    let (from, said, needed, seq, ack) = (&v.tell, &v.said, &v.task_needed, &v.task_heard, &v.task_ack);
     let mut b = [0u8; HEARD];
     // SAFETY: a valid descriptor and buffer. Without a place for them, descriptors that come along are closed by the kernel.
     let n = unsafe { libc::recv(from.as_raw_fd(), b.as_mut_ptr().cast(), HEARD, libc::MSG_DONTWAIT) };
@@ -162,27 +190,39 @@ fn hear(from: &UnixStream, said: &AtomicU64, needed: &AtomicU64, seq: &AtomicU64
             needed.store(0, Relaxed);
             seq.store(0, Relaxed);
             ack.store(0, Relaxed);
-            return true;
+            logins.clear();
+            return (true, false);
         }
         _ if lost => {
             said.store(0, Relaxed);
             needed.store(0, Relaxed);
             seq.store(0, Relaxed);
             ack.store(0, Relaxed);
-            return true;
+            logins.clear();
+            return (true, false);
         }
-        n if n >= REPORT as isize => {
-            let last = n as usize / REPORT * REPORT;
-            let r = &b[last - REPORT..last];
-            let word = |at| u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
-            said.store(word(0).min(cap), Relaxed);
-            needed.store(word(8), Relaxed);
-            seq.store(word(16), Relaxed);
-            ack.store(word(24), Relaxed);
+        n if n > 0 => {
+            let mut last = None;
+            for m in b[..n as usize].chunks_exact(REPORT) {
+                let word = |at: usize| u64::from_le_bytes(m[at..at + 8].try_into().unwrap());
+                let (cookie, key): ([u8; 32], [u8; 32]) = (m[8..40].try_into().unwrap(), m[40..].try_into().unwrap());
+                match word(0) {
+                    HOLDS => last = Some([word(8), word(16), word(24), word(32)]),
+                    SIGNED_IN if logins.len() < SIGNED_IN_MAX => _ = logins.insert(cookie, key),
+                    SIGNED_OUT => _ = logins.remove(&cookie),
+                    _ => {}
+                }
+            }
+            if let Some([memory, tasks, share, had]) = last {
+                said.store(memory.min(cap), Relaxed);
+                needed.store(tasks, Relaxed);
+                seq.store(share, Relaxed);
+                ack.store(had, Relaxed);
+            }
         }
         _ => {}
     }
-    false
+    (false, n == HEARD as isize)
 }
 
 /// Start a worker. Returns our end of the link to it.
@@ -337,6 +377,7 @@ impl Front {
             task_sent,
             task_given,
             task_pending,
+            logins: Arc::default(),
             gone: Arc::default(),
         });
         drop(s);
@@ -363,12 +404,17 @@ impl Front {
         let _guard = lock(&self.task_lock);
         for v in views {
             let pending = v.task_pending.load(Relaxed);
+            // Both of one report: threads that route read the link too, and whoever stores what it says holds the sign-ins.
+            let (heard, ack) = {
+                let _whole = lock(&v.logins);
+                (v.task_heard.load(Relaxed), v.task_ack.load(Relaxed))
+            };
             // A report from before the worker read the share names an older one, and says nothing about this one.
-            if pending == 0 || v.task_heard.load(Relaxed) != v.task_sent.load(Relaxed) {
+            if pending == 0 || heard != v.task_sent.load(Relaxed) {
                 continue;
             }
             // Taken, or refused: then it has what it had.
-            if v.task_ack.load(Relaxed) == pending {
+            if ack == pending {
                 v.task_given.store(pending, Relaxed);
             }
             v.task_pending.store(0, Relaxed);
@@ -420,7 +466,7 @@ impl Front {
                 };
                 let mut view = lock(&slot.view);
                 let Some(v) = view.as_ref() else { continue };
-                if !v.gone.load(Relaxed) && !hear(&v.tell, &v.said, &v.task_needed, &v.task_heard, &v.task_ack, self.cap) {
+                if !v.gone.load(Relaxed) && !hear(v, self.cap) {
                     continue;
                 }
                 v.gone.store(true, Relaxed);
@@ -487,8 +533,21 @@ impl Front {
         let link = x.link.as_ref().expect("a worker just started has its link");
         send(link, &frame(CONNECTION, 0), Some(s.as_raw_fd())).map(|()| true)
     }
+    /// The key that this cookie was made with, if it counts by the word of the tenant's worker, one that runs. A worker says so before it
+    /// gives the cookie out, and that it is over before it answers the sign-out: so what it has sent until now is read first.
+    fn signed_in(&self, tenant: &str, cookie: &str) -> Option<[u8; 32]> {
+        let slot = lock(&self.workers).get(tenant)?.clone();
+        let v = lock(&slot.view).clone()?;
+        let mut logins = lock(&v.logins);
+        for _ in 0..CATCH_UP {
+            if !hear_some(&v, &mut logins, self.cap).1 {
+                break;
+            }
+        }
+        logins.get(&sha256(cookie.as_bytes())).copied()
+    }
     fn route(&self, s: TcpStream) {
-        self.tenants.route(s, |t, s, start| self.give(t, s, start));
+        self.tenants.route(s, |t, c| self.signed_in(t, c), |t, s, start| self.give(t, s, start));
     }
 }
 
@@ -581,12 +640,37 @@ pub fn recv_link(link: &UnixStream, part: &mut (Vec<u8>, Option<OwnedFd>)) -> Op
         }
     }
 }
+/// In a worker: where it tells the front who signs in and out.
+pub struct ToFront(UnixStream);
+impl ToFront {
+    /// The front reads every `ROUND`, so that the link is full for no longer. If it is, nobody waits for more than a second.
+    pub fn new(link: &UnixStream) -> io::Result<ToFront> {
+        link.set_write_timeout(Some(Duration::from_secs(1)))?;
+        Ok(ToFront(link.try_clone()?))
+    }
+    /// Whether the front will know of this cookie, by its SHA-256, and the key it was made with, by that of the key.
+    pub fn signed_in(&self, cookie: &[u8; 32], key: &[u8; 32]) -> bool {
+        say_word(&self.0, &word_frame(SIGNED_IN, cookie, key), 0) == REPORT as isize
+    }
+    pub fn signed_out(&self, cookie: &[u8; 32]) -> bool {
+        say_word(&self.0, &word_frame(SIGNED_OUT, cookie, &[0; 32]), 0) == REPORT as isize
+    }
+}
+/// One message to the front, whole or not at all: the kernel keeps so few bytes together.
+fn say_word(link: &UnixStream, b: &[u8; REPORT], flags: i32) -> isize {
+    loop {
+        // SAFETY: a valid descriptor and buffer.
+        let n = unsafe { libc::send(link.as_raw_fd(), b.as_ptr().cast(), REPORT, flags | libc::MSG_NOSIGNAL) };
+        if n >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return n;
+        }
+    }
+}
 /// Tell the front what this worker holds, every round, until it is gone.
 pub fn tell(link: UnixStream, report: impl Fn() -> Report) {
     loop {
-        let b = report_frame(&report());
-        // SAFETY: a valid descriptor and buffer. Not to wait for the front: it reads the next.
-        let n = unsafe { libc::send(link.as_raw_fd(), b.as_ptr().cast(), REPORT, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+        // Not to wait for the front: it reads the next.
+        let n = say_word(&link, &report_frame(&report()), libc::MSG_DONTWAIT);
         if n > 0 && n != REPORT as isize || n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPIPE) {
             return;
         }
@@ -796,18 +880,17 @@ mod tests {
     /// taken, a flood is read no further than `HEARD` a round and costs one call, and once it is gone it holds nothing.
     #[test]
     fn what_a_worker_says_is_clamped_and_takes_nothing_of_the_front() {
-        let (front, worker) = UnixStream::pair().unwrap();
-        let [said, needed, seq, ack] = [const { AtomicU64::new(0) }; 4];
+        let (v, worker) = task_view(0, 0);
         (&worker).write_all(&words(u64::MAX, 77, 888, 999)).unwrap();
-        hear(&front, &said, &needed, &seq, &ack, 1000);
-        assert_eq!([&said, &needed, &seq, &ack].map(|n| n.load(Relaxed)), [1000, 77, 888, 999]);
+        hear(&v, 1000);
+        assert_eq!(four(&v).map(|n| n.load(Relaxed)), [1000, 77, 888, 999]);
         // A report that brings a descriptor along: the numbers count, the descriptor is closed by the kernel, so that the other end
         // of its pair sees that nobody has it any more.
         let (ours, theirs) = UnixStream::pair().unwrap();
         send(&worker, &words(7, 8, 9, 10), Some(ours.as_raw_fd())).unwrap();
         drop(ours);
-        hear(&front, &said, &needed, &seq, &ack, 1000);
-        assert_eq!([&said, &needed, &seq, &ack].map(|n| n.load(Relaxed)), [7, 8, 9, 10]);
+        hear(&v, 1000);
+        assert_eq!(four(&v).map(|n| n.load(Relaxed)), [7, 8, 9, 10]);
         theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!((&theirs).read(&mut [0]).unwrap(), 0, "the front kept the descriptor");
         // A flood, more than `HEARD` at once: one round reads no more than that, takes the last whole report of it, and comes back at
@@ -815,35 +898,82 @@ mod tests {
         let flood: Vec<u8> = (1..=1000u64).flat_map(|n| words(n, n + 1, n + 2, n + 3)).collect();
         (&worker).write_all(&flood).unwrap();
         let t = Instant::now();
-        hear(&front, &said, &needed, &seq, &ack, u64::MAX);
-        let first = said.load(Relaxed);
+        hear(&v, u64::MAX);
+        let first = v.said.load(Relaxed);
         assert!((1..=(HEARD / REPORT) as u64).contains(&first) && t.elapsed() < Duration::from_millis(100), "{first} {:?}", t.elapsed());
-        assert_eq!([&needed, &seq, &ack].map(|n| n.load(Relaxed)), [first + 1, first + 2, first + 3]);
-        hear(&front, &said, &needed, &seq, &ack, u64::MAX);
-        let next = said.load(Relaxed);
+        assert_eq!(four(&v).map(|n| n.load(Relaxed)), [first, first + 1, first + 2, first + 3]);
+        hear(&v, u64::MAX);
+        let next = v.said.load(Relaxed);
         assert!(next > first && next <= first + (HEARD / REPORT) as u64, "{first} {next}");
         // Nothing new: the last word stays. Gone: it holds nothing.
-        let (front, worker) = UnixStream::pair().unwrap();
-        said.store(5, Relaxed);
-        hear(&front, &said, &needed, &seq, &ack, 1000);
-        assert_eq!(said.load(Relaxed), 5);
-        assert!(!hear(&front, &said, &needed, &seq, &ack, 1000), "there, saying nothing new");
+        let (v, worker) = task_view(0, 0);
+        v.said.store(5, Relaxed);
+        hear(&v, 1000);
+        assert_eq!(v.said.load(Relaxed), 5);
+        assert!(!hear(&v, 1000), "there, saying nothing new");
         drop(worker);
-        assert!(hear(&front, &said, &needed, &seq, &ack, 1000), "gone");
-        assert_eq!([&said, &needed, &seq, &ack].map(|n| n.load(Relaxed)), [0; 4]);
+        assert!(hear(&v, 1000), "gone");
+        assert_eq!(four(&v).map(|n| n.load(Relaxed)), [0; 4]);
     }
     /// A worker that ends before it read all the front sent it is gone all the same: Linux then says ECONNRESET rather than nothing.
     /// Taken for one that is there and quiet, it would be counted at its last word for good, and others would get less room for it.
     #[test]
     fn a_worker_that_ends_with_messages_unread_is_gone() {
-        let (front, worker) = UnixStream::pair().unwrap();
-        let [said, needed, seq, ack] = [const { AtomicU64::new(0) }; 4];
+        let (v, worker) = task_view(0, 0);
         (&worker).write_all(&words(1 << 20, 0, 0, 0)).unwrap();
-        (&front).write_all(&frame(LIMIT, 1)).unwrap();
+        (&*v.tell).write_all(&frame(LIMIT, 1)).unwrap();
         drop(worker);
         // Its last word first, at the next round that it is gone.
-        let gone = hear(&front, &said, &needed, &seq, &ack, u64::MAX) || hear(&front, &said, &needed, &seq, &ack, u64::MAX);
-        assert!(gone && said.load(Relaxed) == 0, "gone: {gone}, holds {}", said.load(Relaxed));
+        let gone = hear(&v, u64::MAX) || hear(&v, u64::MAX);
+        assert!(gone && v.said.load(Relaxed) == 0, "gone: {gone}, holds {}", v.said.load(Relaxed));
+    }
+    fn four(v: &View) -> [&AtomicU64; 4] {
+        [&v.said, &v.task_needed, &v.task_heard, &v.task_ack]
+    }
+    /// What a worker says of sign-ins counts in the order it was sent, also between reports, for its own tenant alone and only while its link
+    /// is there. It is hostile: of more sign-ins than one tenant may have the front remembers none, and words that it doesn't know are passed over.
+    #[test]
+    fn what_a_worker_says_of_sign_ins_is_counted_and_bounded() {
+        let f = task_front(4000);
+        let (v, worker) = task_view(512, TASK_FLOOR);
+        let slot = Arc::new(Slot::default());
+        *lock(&slot.view) = Some(v.clone());
+        lock(&f.workers).insert("t".into(), slot);
+        lock(&f.workers).insert("other".into(), Arc::default());
+        let to = ToFront::new(&worker).unwrap();
+        let (one, two, key) = (sha256(b"one"), sha256(b"two"), [7; 32]);
+        assert_eq!(f.signed_in("t", "one"), None, "nobody has signed in");
+        assert!(to.signed_in(&one, &key) && to.signed_in(&two, &key));
+        (&worker).write_all(&words(3, 4, 5, 6)).unwrap();
+        (&worker).write_all(&word_frame(u64::MAX, &one, &key)).unwrap();
+        assert_eq!((f.signed_in("t", "one"), f.signed_in("t", "two"), f.signed_in("t", "three")), (Some(key), Some(key), None));
+        assert_eq!((f.signed_in("other", "one"), f.signed_in("nobody", "one")), (None, None), "another tenant's");
+        assert_eq!(four(&v).map(|n| n.load(Relaxed)), [3, 4, 5, 6], "the report between them");
+        assert!(to.signed_out(&one));
+        assert_eq!((f.signed_in("t", "one"), f.signed_in("t", "two")), (None, Some(key)), "signed out");
+        // More than one reading takes: the last word counts all the same.
+        for _ in 0..100 {
+            assert!(to.signed_out(&two) && to.signed_in(&two, &key));
+        }
+        assert!(to.signed_out(&two));
+        assert_eq!(f.signed_in("t", "two"), None);
+        for i in 0..SIGNED_IN_MAX as u32 + 100 {
+            assert!(to.signed_in(&sha256(&i.to_le_bytes()), &key));
+            if i % 64 == 0 {
+                hear(&v, u64::MAX);
+            }
+        }
+        while lock(&v.logins).len() < SIGNED_IN_MAX {
+            assert!(!hear(&v, u64::MAX));
+        }
+        assert!(!hear(&v, u64::MAX) && !hear(&v, u64::MAX));
+        assert_eq!(lock(&v.logins).len(), SIGNED_IN_MAX);
+        assert_eq!(f.signed_in("t", "one"), None);
+        // Its end is the end of all its sign-ins: both copies of its side of the link are closed.
+        lock(&v.logins).insert(one, key);
+        assert_eq!(f.signed_in("t", "one"), Some(key));
+        drop((to, worker));
+        assert_eq!(f.signed_in("t", "one"), None, "the worker is gone");
     }
     /// A worker that is there and says it holds nothing is still taken at no less than what Linux shows of it, as `split::worth` has
     /// it, and gets a limit like any other. What Linux shows is read once, and the front reads that same text from a file: this
@@ -883,6 +1013,7 @@ mod tests {
             task_sent: Arc::default(),
             task_given: Arc::new(AtomicU64::new(512)),
             task_pending: Arc::new(AtomicU64::new(0)),
+            logins: Arc::default(),
             gone: Arc::default(),
         };
         let slot = Arc::new(Slot::default());
@@ -984,6 +1115,7 @@ mod tests {
             task_sent: Arc::default(),
             task_given: Arc::new(AtomicU64::new(given)),
             task_pending: Arc::new(AtomicU64::new(0)),
+            logins: Arc::default(),
             gone: Arc::default(),
         };
         (view, worker)
@@ -1016,6 +1148,27 @@ mod tests {
             Some(_) => panic!("a message other than a task share"),
             None => None,
         }
+    }
+
+    /// A report is stored in parts, now also by threads that route (`signed_in`). The split must not take the half that is there for the
+    /// whole: the number of a new share beside the old share reads as a refusal, and its tasks would be given to others while the worker has them.
+    #[test]
+    fn half_a_report_is_no_answer_to_a_share() {
+        let f = task_front(4000);
+        let (v, _worker) = task_view(256, 0);
+        v.task_sent.store(1, Relaxed);
+        v.task_pending.store(384, Relaxed);
+        std::thread::scope(|s| {
+            // As in `hear_some`, with all the time in the world between the two.
+            let logins = lock(&v.logins);
+            v.task_heard.store(1, Relaxed);
+            let split = s.spawn(|| f.split_tasks(std::slice::from_ref(&v)));
+            std::thread::sleep(Duration::from_millis(200));
+            v.task_ack.store(384, Relaxed);
+            drop(logins);
+            split.join().unwrap();
+        });
+        assert!(task_reserved(&v) >= 384, "the worker has 384 tasks, and the front counts {}", task_reserved(&v));
     }
 
     #[test]
@@ -1074,7 +1227,7 @@ mod tests {
         let (mut share, mut seq) = (1800, 0);
         let round = |need, share, seq| {
             (&worker).write_all(&words(0, need, seq, share)).unwrap();
-            assert!(!hear(&v.tell, &v.said, &v.task_needed, &v.task_heard, &v.task_ack, 0));
+            assert!(!hear(&v, 0));
             f.split_tasks(&views);
         };
         let take = |need, share: &mut u64, seq: &mut u64| {
@@ -1112,7 +1265,7 @@ mod tests {
         let (a, a_worker) = task_view(256, 0);
         let (b, b_worker) = task_view(256, 300);
         (&a_worker).write_all(&words(0, u64::MAX, 0, 256)).unwrap();
-        assert!(!hear(&a.tell, &a.said, &a.task_needed, &a.task_heard, &a.task_ack, 0));
+        assert!(!hear(&a, 0));
         let views = [a, b];
         f.split_tasks(&views);
         assert_eq!((sent_tasks(&a_worker), sent_tasks(&b_worker)), (Some(384), Some(384)), "each grows by one allowance");
@@ -1305,6 +1458,7 @@ mod tests {
             task_sent: Arc::default(),
             task_given: Arc::new(AtomicU64::new(512)),
             task_pending: Arc::new(AtomicU64::new(0)),
+            logins: Arc::default(),
             gone: Arc::default(),
         };
         let slot = Arc::new(Slot::default());
