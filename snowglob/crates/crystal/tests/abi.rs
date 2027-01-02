@@ -382,6 +382,12 @@ fn a_netlink_type_beyond_the_last_is_refused() {
 fn errors_of_route_netlink_are_as_in_linux() {
     against_linux("nl_errors")
 }
+/// A change by netlink needs the rights of who opened the socket, too, as on Linux, unless the message names an address.
+/// Ours looked at the sender alone.
+#[test]
+fn a_change_by_netlink_needs_the_rights_of_the_opener() {
+    against_linux("nl_opener")
+}
 /// A change of a link that names nothing to change must not take lo down under the programs that use it.
 #[test]
 fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
@@ -1740,6 +1746,13 @@ fn a_waiting_open_of_a_fifo_stays_with_its_file() {
 #[test]
 fn listener_shutdown_wakes() {
     against_linux("listener_shutdown_wakes")
+}
+/// A TCP socket that was shut down before `connect`, at a listener that was shut down before `listen`: still a connection, as on Linux.
+/// Each end hears of the other's close, disconnect or shutdown, and the connections that are made afterwards go on when the old end is
+/// closed. We took it for one that is over, so the accepted end was told nothing and kept the number of a socket that was gone.
+#[test]
+fn shut_then_connect() {
+    against_linux("shut_then_connect")
 }
 
 /// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and

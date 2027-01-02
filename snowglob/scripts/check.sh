@@ -5,8 +5,8 @@
 #   scripts/check.sh [fast]        formatting, clippy, unit tests, licences, links, proofs
 #   scripts/check.sh full          also all tests, release build, security advisories, the static build,
 #                                  restricted hosts, a full disk, memory taken by one customer, memory ordering,
-#                                  fuzz smoke, the page model, the unsafe code under Miri, faults that the proofs must notice, the system call
-#                                  filters, a release installed by its own instructions, the performance gate
+#                                  fuzz smoke, the page model, the unsafe code under Miri and the sanitizers, faults that the proofs must
+#                                  notice, the system call filters, a release installed by its own instructions, the performance gate
 #   scripts/check.sh release       what a release needs: all of full, with nothing left out; every test of scripts/release-tests.txt
 #                                  passed, no ignored known issue, no "skipped" line, current advisories (no --skip, --crates)
 #
@@ -115,7 +115,7 @@ native_runner() {
 }
 # Whether the models of step ordering still follow the code, without running them, and whether a change of that code is noticed.
 ordering_lines() { scripts/ordering.sh --lines && python3 -I tests/ordering-test.py; }
-night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant; }
+night() { python3 -I tests/night-test.py && python3 -I tests/night-test.py --plant && python3 -I tests/sanitizers-test.py && python3 -I tests/sanitizers-test.py --plant; }
 noise_planted() { scripts/noise.py --plant; }
 places() { python3 -I verify/edges/places.py && python3 -I verify/edges/places.py --plant; }
 proofs() { python3 -I verify/edges/kani.py --jobs "$J"; }
@@ -290,6 +290,7 @@ x86_musl() {
 fuzz() { fuzz/run-memmodel.sh 20 && fuzz/run-decoders.sh 3; }
 # The unsafe code that makes no host call, under Miri, with its control; on the nightly compiler that the script names.
 miri() { scripts/miri.sh; }
+sanitizers() { python3 -I scripts/sanitizers.py; }
 ordering() { CARGO_BUILD_JOBS=$J scripts/ordering.sh; }
 # The static one where it was built, as it is shipped: only that runs in an empty directory tree.
 restricted() {
@@ -335,6 +336,7 @@ memory() { # one customer against the memory of all, in a control group as the h
 cheats() { python3 -I verify/cheats.py && python3 -I verify/cheats.py --plant; }
 heart() { python3 -I verify/heart.py; }
 model() { python3 -I verify/pages/run.py; }
+walmodel() { python3 -I verify/wal/run.py; }
 heart_planted() { python3 -I verify/heart.py --plant; }
 perf() {
     local g=${SNOWGLOB_PERF_GATE:-scripts/perf-gate.sh}
@@ -386,13 +388,16 @@ else
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
+    step walmodel 2 model walmodel
     step restricted "$cores" fuzz restricted
     step trouble 1 restricted trouble
     step outside 1 trouble outside
     step disk 1 outside disk
     step memory "$cores" disk memory
     step install "$cores" memory install
-    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,advisories,ordering,install perf
+    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,walmodel,advisories,ordering,install perf
+    # Last, with every core: one of its tests reads the CPU time of threads that spin, and finds nothing beside other work.
+    step sanitizers "$cores" miri,perf sanitizers
 fi
 
 listed() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }

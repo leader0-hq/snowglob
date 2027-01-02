@@ -5,8 +5,8 @@
 use crate::guest::Iov;
 use crate::ifaddr::{IfAddr, NAME};
 use crate::kern::*;
-use crate::net::INET;
-use crate::nspace::*;
+use crate::net::{Raw, INET, UNENTITLED};
+use crate::sockopt::PRIVATE;
 use crate::state::*;
 use snowglob_fs::{cap, Errno};
 
@@ -316,20 +316,29 @@ impl K<'_> {
         self.put(arg.wrapping_add(16), &v)?;
         Ok(0)
     }
-    /// The address of a message: only the kernel is there.
-    pub fn nl_to(&mut self, va: u64, len: u64) -> Result<(), Errno> {
+    /// May the caller change the links and addresses of this network?
+    pub fn may_change_net(&self, net: u32) -> bool {
+        self.m.nets.get(net).is_some_and(|n| self.capable_in(n.user, cap::NET_ADMIN))
+    }
+    /// The address of a message, as far as it is looked at: only the kernel is there.
+    pub fn nl_to(&mut self, va: u64, len: u64) -> Result<Raw, Errno> {
         if !(12..=128).contains(&(len as u32)) {
             return Err(Errno::EINVAL);
         }
         let b: [u8; 12] = self.get_n(va)?;
         match (u16_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8)) {
-            (NETLINK, 0, 0) => Ok(()),
+            (NETLINK, 0, 0) => {
+                let mut a = Raw { b: [0; 128], len: b.len() };
+                a.b[..b.len()].copy_from_slice(&b);
+                Ok(a)
+            }
             (NETLINK, 0, _) => Err(Errno::EPERM),
             (NETLINK, ..) => Err(Errno::ECONNREFUSED),
             _ => Err(Errno::EINVAL),
         }
     }
-    pub fn nl_send(&mut self, id: u32, iov: &Iov) -> Res {
+    /// `addressed`: the message names its address.
+    pub fn nl_send(&mut self, id: u32, iov: &Iov, addressed: bool) -> Res {
         let len = iov.len();
         if len == 0 {
             return Err(Errno::ENODATA);
@@ -388,7 +397,7 @@ impl K<'_> {
                     Err(e) => Err(e),
                 }
             } else {
-                self.nl_do(id, msg).map(|_| flags & ACK != 0)
+                self.nl_do(id, msg, addressed).map(|_| flags & ACK != 0)
             };
             match done {
                 Ok(false) => {}
@@ -426,15 +435,16 @@ impl K<'_> {
         }
         Ok(())
     }
-    fn nl_do(&mut self, id: u32, msg: &[u8]) -> Result<(), Errno> {
-        let net = self.m.socks.get(id).ok_or(Errno::EBADF)?.net;
-        let user = self.m.nets.get(net).ok_or(Errno::EINVAL)?.user;
+    fn nl_do(&mut self, id: u32, msg: &[u8], addressed: bool) -> Result<(), Errno> {
+        let s = self.m.socks.get(id).ok_or(Errno::EBADF)?;
+        let (net, entitled) = (s.net, s.opt(PRIVATE, UNENTITLED).is_none());
         let ty = u16_at(msg, 4);
         // Below 16 are messages about messages, which nobody answers.
         if ty < 16 {
             return Ok(());
         }
-        if (ty - 16) % 4 != 2 && !capable_in(self.m, self.creds().cred(), user, cap::NET_ADMIN) {
+        // Linux's `netlink_net_capable`: the sender's rights, and those of who opened the socket, unless the message names an address.
+        if (ty - 16) % 4 != 2 && !(self.may_change_net(net) && (addressed || entitled)) {
             return Err(Errno::EPERM);
         }
         let (flags, p) = (u16_at(msg, 6), &msg[16..]);

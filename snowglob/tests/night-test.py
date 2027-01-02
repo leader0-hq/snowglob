@@ -12,6 +12,7 @@ SETUP = "sh packaging/public-ci/setup.sh"
 TO_ROOT = "sudo chown -R 0:0 target/real-data"
 HOSTILE_RUN = "-p snowglob-base-server --features hostile --test real"
 HOSTILE_COUNT = 'grep -qx "running $n tests" "$RUNNER_TEMP/real-hostile.log"'
+MODELS = {"TLC (the model of pages)": "verify/pages/run.py", "TLC (the model of the log)": "verify/wal/run.py"}
 NOT_RUN_SHIPPED = "grep '^NOT RUN' \"$RUNNER_TEMP/real.log\" | grep -v"
 NOT_RUN_HOSTILE = "if grep '^NOT RUN' \"$RUNNER_TEMP/real-hostile.log\"; then"
 
@@ -32,6 +33,15 @@ def step(text, name):
 
 def problems(text):
     out = []
+    # Without Java or TLC a model's script ends with 77, which must not pass for a search.
+    proofs = job(text, "proofs")
+    for name, script in MODELS.items():
+        try:
+            model = step(proofs, name)
+        except ValueError:
+            model = ""
+        if f"python3 -I {script} || rc=$?" not in model or "[ $rc = 77 ] && {" not in model or "exit $rc" not in model:
+            out.append(f"proofs: {script} is not run, or passes when TLC is missing")
     ordering = step(job(text, "ordering"), "The ordering models and their controls")
     if "scripts/ordering.sh" not in ordering or "ulimit -c 0" not in ordering:
         out.append("ordering: the night job does not run the models and their controls with core dumps disabled")
@@ -93,6 +103,8 @@ def remove_setup(text, name):
 
 def controls(text):
     return [
+        ("the model of pages", text.replace("python3 -I verify/pages/run.py", "true", 1)),
+        ("the model of the log", text.replace("python3 -I verify/wal/run.py", "true", 1)),
         ("ordering", text.replace("scripts/ordering.sh", "true", 1)),
         ("perf-gate", remove_last(text, f"          {CHOWN} 2> /dev/null || true\n")),
         ("memory", remove_last(text, f"          {SCORE} || exit 1\n")),

@@ -13,12 +13,15 @@ not-here scripts/land-test.py # the landing process stays in the private reposit
 - review3_shared tests/review3_shared.rs idle # a case that other tests start
 - review3_shared tests/review3_shared.rs one # a case that other tests start
 - review3_shared tests/review3_shared.rs returns # a case that another test starts
+- sanitizer tests/sanitizer.rs tests::address_sanitizer_finds_a_use_after_free # a planted fault run only by scripts/sanitizers.py
+- sanitizer tests/sanitizer.rs tests::thread_sanitizer_finds_a_data_race # a planted fault run only by scripts/sanitizers.py
 - second tests/second.rs one # a case that other tests start
 - server_stops tests/server_stops.rs a_stop_that_is_cut_short # a measurement
 - server_stops tests/server_stops.rs what_a_crash_takes_back # a measurement
 - snowglob_flurry src/lib.rs native::tests::cost_of_a_mapping # a measurement
 - snowglob_flurry src/lib.rs native::tests::starts_until_it_is_ended # one half, that another test starts
 - snowglob_flurry src/lib.rs native::tests::worker_start_cost # a measurement
+abi tests/abi.rs a_change_by_netlink_needs_the_rights_of_the_opener
 abi tests/abi.rs a_clone_keeps_its_copies_when_the_original_cuts
 abi tests/abi.rs a_clone_that_fails_leaves_nothing
 abi tests/abi.rs a_control_message_with_nothing_in_it
@@ -169,6 +172,7 @@ abi tests/abi.rs sender_wakes
 abi tests/abi.rs set_id_bits_after_calls
 abi tests/abi.rs set_mm_is_refused_as_linux_refuses_it
 abi tests/abi.rs shared_segments_have_the_limit
+abi tests/abi.rs shut_then_connect
 abi tests/abi.rs signal_driven_io_is_as_in_linux
 abi tests/abi.rs signal_driven_io_is_stored
 abi tests/abi.rs signals
@@ -707,6 +711,7 @@ snowglob_base_edge src/lib.rs http::tests::nobody_is_served_before_the_start_is_
 snowglob_base_edge src/lib.rs http::tests::old_clients_get_plain_streams
 snowglob_base_edge src/lib.rs http::tests::rejects_malformed_and_smuggling
 snowglob_base_edge src/lib.rs http::tests::survives_noise
+snowglob_base_edge src/lib.rs http::tests::the_front_and_the_worker_read_the_same_request
 snowglob_base_edge src/lib.rs http::tests::the_gate_is_asked_once_for_a_body
 snowglob_base_edge src/lib.rs json::tests::json
 snowglob_base_edge src/lib.rs keys::tests::new_keys_are_unguessable_and_say_whose
@@ -835,6 +840,7 @@ snowglob_crystal src/lib.rs codec::tests::a_shared_text_is_counted_once_after_a_
 snowglob_crystal src/lib.rs codec::tests::a_stored_machine_with_such_an_address_is_refused
 snowglob_crystal src/lib.rs codec::tests::a_stored_open_waits_at_the_fifo_that_counts_it
 snowglob_crystal src/lib.rs codec::tests::a_stored_pidfd_of_no_process_is_read_as_reaped
+snowglob_crystal src/lib.rs codec::tests::a_stored_tcp_end_without_its_partner_is_read_as_closed_by_it
 snowglob_crystal src/lib.rs codec::tests::a_waiting_call_keeps_its_files_after_a_load
 snowglob_crystal src/lib.rs codec::tests::addresses_that_no_kernel_gave_are_refused
 snowglob_crystal src/lib.rs codec::tests::another_layout_is_refused

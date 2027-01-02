@@ -38,9 +38,10 @@ is broken, or the process of the test ends. A test that only runs the code witho
 "exercised by", and the row counts as **by reading only**; so does a row whose check covers one part of the invariant (the bounds of a
 piece, say) and not another (that its page is live): the row names the check for the part it covers. Until 2 January 2027 nothing here
 had run under Miri; since then the tests in the set of `scripts/miri.sh` do ([SECURITY_REVIEW.md](SECURITY_REVIEW.md) §4), and a row that
-says "under Miri" names undefined behaviour that Miri would report. Nothing has run under a sanitizer or a race checker, so any other row
-"covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not
-confirm either way.
+says "under Miri" names undefined behaviour that Miri would report. `scripts/sanitizers.py` likewise names the exact unit tests that
+run under AddressSanitizer and ThreadSanitizer and the C-stub tests under UndefinedBehaviorSanitizer; its named skips are part of that
+boundary. Any other row "covered" by a test says that the test would notice a wrong result, not undefined behaviour that happens to
+give the right one. "Not settled by reading" marks a row whose invariant the reading for this page could not confirm either way.
 
 **How this was written.** On 1 January 2027, at 670b5a8 of main: each site's `SAFETY` comment or `# Safety` section, where there is one,
 was read against the lines around it, and the invariant written here is what the code needs, not always the comment's words. Where a
