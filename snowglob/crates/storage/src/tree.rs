@@ -517,7 +517,7 @@ fn listed(r: &mut Rd, blocks: u64) -> io::Result<(u64, Spot, u32)> {
 fn state_rec_len(meta_len: usize, pages: usize) -> usize {
     4 + 1 + 8 + 8 + 8 + 8 + meta_len + pages * 20
 }
-fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl ExactSizeIterator<Item = (u64, u64, u32)>) -> io::Result<()> {
+fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl ExactSizeIterator<Item = (u64, u64, u32)>) {
     let at = o.len();
     o.extend_from_slice(&[0; 4]);
     o.push(STATE);
@@ -530,15 +530,25 @@ fn state_rec(o: &mut Vec<u8>, id: u64, parent: u64, meta: &[u8], pages: impl Exa
         o.extend_from_slice(&no.to_le_bytes());
         o.extend_from_slice(&crc.to_le_bytes());
     }
-    let len = o.len() - at;
+    let n = (o.len() - at) as u32;
+    o[at..at + 4].copy_from_slice(&n.to_le_bytes());
+}
+/// A state record that the reader can take back, refused before the writer is called if its length does not fit the u32.
+fn checked_state_rec(
+    o: &mut Vec<u8>,
+    id: u64,
+    parent: u64,
+    meta: &[u8],
+    pages: impl ExactSizeIterator<Item = (u64, u64, u32)>,
+) -> io::Result<()> {
+    let len = state_rec_len(meta.len(), pages.len());
     if len > u32::MAX as usize {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
             format!("a state record of {len} bytes cannot be read back, the length is stored as u32; nothing was stored"),
         ));
     }
-    let n = len as u32;
-    o[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    state_rec(o, id, parent, meta, pages);
     Ok(())
 }
 fn small_rec(o: &mut Vec<u8>, kind: u8, a: u64, b: u64) {
@@ -1449,7 +1459,7 @@ impl Tree {
                     let s = Arc::new(State { id, pages, meta: p.meta.into(), earlier: p.parent.map(State::earlier) });
                     g.knows(id);
                     let mut b = Vec::with_capacity(100 + p.meta.len() + list.len() * 20);
-                    state_rec(&mut b, id, p.parent.map_or(0, |p| p.id), p.meta, list.into_iter())?;
+                    checked_state_rec(&mut b, id, p.parent.map_or(0, |p| p.id), p.meta, list.into_iter())?;
                     small_rec(&mut b, HEAD, p.machine, id);
                     lsn = g.append(&b);
                     made.push(s.clone());
@@ -1662,7 +1672,7 @@ impl Tree {
                     Remove(k, _) => (*k, GONE, 0),
                 })
                 .collect();
-            if let Err(e) = state_rec(&mut out, s.id, up.map_or(0, |u| u.id), &s.meta, ch.into_iter()) {
+            if let Err(e) = checked_state_rec(&mut out, s.id, up.map_or(0, |u| u.id), &s.meta, ch.into_iter()) {
                 // Or everyone who wants to rewrite it later waits for us.
                 let mut g = self.lock();
                 (g.tee, g.tee_known) = (None, None);
@@ -1846,7 +1856,7 @@ impl Mem {
         }
         let mut b = vec![];
         let all: Vec<_> = s.pages.iter().map(|(k, l)| (*k, l.no(), l.crc)).collect();
-        state_rec(&mut b, s.id, 0, &s.meta, all.into_iter())?;
+        checked_state_rec(&mut b, s.id, 0, &s.meta, all.into_iter())?;
         self.append(&b);
         self.knows(s.id);
         Ok(())
@@ -1896,7 +1906,7 @@ mod ceiling_tests {
         // One valid, CRC-correct STATE record carrying the ceiling number, in the first batch of the log.
         let mut recs = vec![];
         small_rec(&mut recs, GEN, gen, 0);
-        state_rec(&mut recs, u64::MAX, 0, b"", std::iter::empty()).unwrap();
+        state_rec(&mut recs, u64::MAX, 0, b"", std::iter::empty());
         let framed = batch(nonce, 0, &recs);
         let log = std::fs::OpenOptions::new().write(true).open(log_path(&d, gen)).unwrap();
         log.write_all_at(&framed, 0).unwrap();
@@ -2000,9 +2010,9 @@ mod record_limit_tests {
     use super::*;
 
     /// The length of a state record is stored as u32; past 4 GiB it would wrap and the reader would take a wrong
-    /// length. The size is checked where the record is written (`state_rec`) and before any change is made (`apply`).
+    /// length. The size is checked where the record is written (`checked_state_rec`) and before any change is made (`apply`).
     /// A record that large needs about 200 million pages or 4 GiB of metadata, too much for a test to hand over, so
-    /// the size formula and its edge at the limit are checked here, and `state_rec` is asked for a record whose
+    /// the size formula and its edge at the limit are checked here, and the checked writer is asked for a record whose
     /// computed size matches what it writes.
     #[test]
     fn a_state_record_over_the_u32_limit_is_refused() {
@@ -2011,13 +2021,18 @@ mod record_limit_tests {
         // The formula matches what state_rec writes, for a record with metadata and pages.
         let (meta, pages) = (b"metadata".as_slice(), vec![(1u64, 2u64, 3u32), (4, 5, 6)]);
         let mut o = vec![];
-        state_rec(&mut o, 7, 8, meta, pages.iter().copied()).unwrap();
+        checked_state_rec(&mut o, 7, 8, meta, pages.iter().copied()).unwrap();
         assert_eq!(o.len(), state_rec_len(meta.len(), pages.len()));
         assert_eq!(u32::from_le_bytes(o[..4].try_into().unwrap()) as usize, o.len());
         // At the edge: the largest number of pages whose record still fits, and one page more.
         let fits = (u32::MAX as usize - OVERHEAD) / 20;
         assert!(state_rec_len(0, fits) <= u32::MAX as usize, "the largest fitting record is refused");
         assert!(state_rec_len(0, fits + 1) > u32::MAX as usize, "one page over the limit is accepted");
+        // The checked writer refuses before it iterates the pages, so the refusal itself needs no large allocation.
+        let pages = std::iter::repeat_n((1u64, 2u64, 3u32), fits + 1);
+        let e = checked_state_rec(&mut vec![], 7, 8, b"", pages).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert!(e.to_string().contains("nothing was stored"), "{e}");
         // Metadata alone can push a record over the limit.
         assert!(state_rec_len(u32::MAX as usize - OVERHEAD, 0) <= u32::MAX as usize);
         assert!(state_rec_len(u32::MAX as usize - OVERHEAD + 1, 0) > u32::MAX as usize);
@@ -2041,7 +2056,7 @@ mod decode_tests {
     fn records_come_back_and_lengths_that_lie_are_refused() {
         let pages = [(5, 8, 0xABCD), (6, ZERO, 0), (7, GONE, 1)];
         let (mut b, mut state) = (vec![], vec![]);
-        state_rec(&mut state, 3, 2, b"meta", pages.into_iter()).unwrap();
+        state_rec(&mut state, 3, 2, b"meta", pages.into_iter());
         b.extend_from_slice(&state);
         small_rec(&mut b, HEAD, 11, 3);
 
