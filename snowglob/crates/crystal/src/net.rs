@@ -45,8 +45,8 @@ pub struct Recv {
 }
 /// An address as the program wrote it. What it means depends on the socket.
 pub struct Raw {
-    b: [u8; 128],
-    len: usize,
+    pub(crate) b: [u8; 128],
+    pub(crate) len: usize,
 }
 impl Raw {
     fn family(&self) -> u16 {
@@ -104,6 +104,9 @@ const UNACCEPTED: i32 = 8;
 /// A TCP socket whose blocking connect waits for room at a full listener: Linux's has sent its SYN and stands in SYN_SENT, where
 /// poll says nothing and a connect that may not wait hears EALREADY (#332). Its value: how many calls sleep there (`sleepers`).
 const WAITING: i32 = 9;
+/// A netlink socket whose opener had no right to change its network. What decides that never changes: who he was then, and whose the
+/// network is. Machines stored by earlier versions lack it: there only the sender's rights count for it, as before.
+pub(crate) const UNENTITLED: i32 = 10;
 /// See `stream_out`.
 enum Out {
     /// So many bytes are dealt with.
@@ -665,6 +668,9 @@ impl K<'_> {
         let c = self.my_cred();
         let mut s = Sock::new(f, t, c, net);
         s.serial = self.m.syscalls * 2;
+        if f == NETLINK && !self.may_change_net(net) {
+            s.opts.push((PRIVATE, UNENTITLED, 1));
+        }
         let s = self.m.socks.insert(s);
         self.new_obj(FileKind::Sock(s), O_RDWR | ty & O_NONBLOCK, ty & O_CLOEXEC != 0)
     }
@@ -1727,7 +1733,7 @@ impl K<'_> {
     fn sock_send_inner(&mut self, id: u32, iov: &Iov, flags: u64, to: Option<Raw>, ctl: &Ctl) -> Res {
         let files = &ctl.files;
         if self.s(id)?.family == NETLINK {
-            return self.nl_send(id, iov);
+            return self.nl_send(id, iov, to.is_some());
         }
         // Urgent data would arrive as ordinary data.
         if flags & 1 != 0 && self.s(id)?.ty != STREAM {
@@ -1917,7 +1923,7 @@ impl K<'_> {
             return Ok(None);
         }
         if fam == NETLINK {
-            return self.nl_to(va, len).map(|_| None);
+            return self.nl_to(va, len).map(Some);
         }
         self.get_raw(va, len).map(Some)
     }
@@ -1943,7 +1949,7 @@ impl K<'_> {
         let h = self.msghdr(msg)?;
         // Longer names are cut here, unlike in sendto.
         let to = if h[1] as u32 != 0 { self.send_to(id, h[0], (h[1] as u32).min(128) as u64)? } else { None };
-        if to.is_some() {
+        if to.is_some() && self.s(id)?.family != NETLINK {
             self.cpu.icount += self.m.socks.len() as u64 / 2;
         }
         let iov = self.iov(h[2], h[3] as u32 as u64)?;

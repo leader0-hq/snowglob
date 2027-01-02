@@ -21,6 +21,7 @@ not-here scripts/land-test.py # the landing process stays in the private reposit
 - snowglob_flurry src/lib.rs native::tests::cost_of_a_mapping # a measurement
 - snowglob_flurry src/lib.rs native::tests::starts_until_it_is_ended # one half, that another test starts
 - snowglob_flurry src/lib.rs native::tests::worker_start_cost # a measurement
+abi tests/abi.rs a_change_by_netlink_needs_the_rights_of_the_opener
 abi tests/abi.rs a_clone_keeps_its_copies_when_the_original_cuts
 abi tests/abi.rs a_clone_that_fails_leaves_nothing
 abi tests/abi.rs a_control_message_with_nothing_in_it
