@@ -750,6 +750,7 @@ snowglob_base_sched src/lib.rs split::tests::a_wrong_report_does_not_make_the_bu
 snowglob_base_sched src/lib.rs split::tests::the_limits_together_are_never_more_than_the_budget
 snowglob_base_sched src/lib.rs split::tests::what_linux_shows_of_a_process_is_read
 snowglob_base_sched src/lib.rs split::tests::whoever_was_let_in_gets_the_floor
+snowglob_base_server src/lib.rs api::tests::a_crowd_that_asks_for_the_comparison_is_one_piece_of_file_work
 snowglob_base_server src/lib.rs api::tests::a_name_that_is_taken_copies_no_machine
 snowglob_base_server src/lib.rs api::tests::machines_can_be_listed_while_they_run
 snowglob_base_server src/lib.rs api::tests::what_the_console_starts_is_on_the_account_of_its_key

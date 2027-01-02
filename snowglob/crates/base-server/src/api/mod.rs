@@ -54,6 +54,8 @@ pub struct Api {
     /// Id of a demo token -> where it was asked for.
     visitors: Mutex<HashMap<String, u64>>,
     last_burst: Mutex<Option<Instant>>,
+    /// Who waits for the comparison that the clerk will read next (`comparison`).
+    comparison_for: Arc<Mutex<Vec<mpsc::Sender<Arc<Option<J>>>>>>,
 }
 
 /// How often who waits for a machine looks whether the server stops.
@@ -134,6 +136,7 @@ impl Api {
             demo: Mutex::default(),
             visitors: Mutex::default(),
             last_burst: Mutex::default(),
+            comparison_for: Arc::default(),
         });
         let w = Arc::downgrade(&a);
         std::thread::Builder::new().name("janitor".into()).spawn(move || loop {
@@ -532,13 +535,59 @@ mod tests {
         assert_eq!(answer.unwrap().unwrap_err().0, 404);
     }
 
+    /// The comparison is there for anybody, without a key, and is read on the one thread that does the file work of all: a crowd that
+    /// asks for it holds up whoever comes after them by one reading of the file, not by one for each of them. What each gets is the
+    /// file as it was after they asked.
+    #[test]
+    fn a_crowd_that_asks_for_the_comparison_is_one_piece_of_file_work() {
+        const CROWD: usize = 40;
+        let d = std::env::temp_dir().join(format!("snowglob-comparison-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, _) = served_from(Some(d.clone()));
+        // Large, so that reading it takes long beside everything else here.
+        let write = |method: &str| {
+            let rows = (0..100_000).map(|i| format!("{{\"id\":\"{i}\"}}")).collect::<Vec<_>>().join(",");
+            std::fs::write(d.join("comparison.json"), format!("{{\"method\":\"{method}\",\"rows\":[{rows}]}}")).unwrap();
+        };
+        let ask = |a: &Api| {
+            let j = a.comparison().unwrap();
+            j.as_ref().as_ref().expect("the file is there").get("method").to_string()
+        };
+        write("old");
+        let one = (0..3).map(|_| (Instant::now(), ask(&a)).0.elapsed()).min().unwrap();
+        // The thread is busy while the crowd comes, and then somebody with other work for it.
+        let (go, busy) = mpsc::channel::<()>();
+        a.hub.defer(move |_| _ = busy.recv());
+        let waited = std::thread::scope(|s| {
+            let crowd: Vec<_> = (0..CROWD).map(|_| s.spawn(|| ask(&a))).collect();
+            std::thread::sleep(Duration::from_millis(300));
+            write("new");
+            let (done, other) = mpsc::channel();
+            a.hub.defer(move |_| _ = done.send(()));
+            let t = Instant::now();
+            go.send(()).unwrap();
+            other.recv_timeout(Duration::from_secs(60)).unwrap();
+            let waited = t.elapsed();
+            for c in crowd {
+                assert_eq!(c.join().unwrap(), "\"new\"", "an answer older than the question");
+            }
+            waited
+        });
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(waited < one * CROWD as u32 / 4, "{CROWD} who asked held up the next by {waited:?}; one reading takes {one:?}");
+    }
+
     /// A server without files whose template is the scripted machine, and a key of it.
     fn served() -> (Arc<Api>, Arc<Key>) {
+        served_from(None)
+    }
+    /// The same with a directory for its data.
+    fn served_from(data: Option<std::path::PathBuf>) -> (Arc<Api>, Arc<Key>) {
         use crate::vm::{fake::Fake, Slot, Vm};
         let l = crate::auth::Limits { rps: 1e9, burst: 1e9, in_flight: 100, max_keys: 10 };
         let auth = crate::auth::Auth::open(None, "local", l).unwrap();
         let key = auth.add("test", false, None).1;
-        let cfg = crate::hub::Cfg { slots: 1, ..Default::default() };
+        let cfg = crate::hub::Cfg { slots: 1, data, ..Default::default() };
         let hub = Hub::open(cfg, auth, Box::new(Slot::plain), Box::new(Fake::default())).unwrap();
         let mut vm = Fake::default();
         let w =

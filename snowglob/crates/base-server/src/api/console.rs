@@ -108,17 +108,14 @@ impl Api {
                 return Some(Ok((200, obj! {"token" => secret, "expires_at_unix" => k.expires_unix, "api_base" => ""})));
             }
             Console::Comparison => {
-                let j = match self.on_clerk(|h| {
-                    let f = h.cfg.data.as_ref()?.join("comparison.json");
-                    J::parse(&std::fs::read(f).ok()?).ok()
-                }) {
+                let j = match self.comparison() {
                     Ok(j) => j,
                     Err(e) => return Some(Err(e)),
                 };
                 // Anybody may ask, without a key: the name of the host is not for them, also not from a comparison that an older
                 // version of `snowglob bench --save` wrote with it.
                 let none = obj! {"measured_at" => J::Null, "host" => J::Null, "method" => J::Null, "rows" => Vec::<J>::new()};
-                let mut j = j.unwrap_or(none);
+                let mut j = Arc::unwrap_or_clone(j).unwrap_or(none);
                 // The control of a test (PK_CONSOLE=host): a saved comparison is served as it is, as before.
                 let kept = snowglob_flake::switch("PK_CONSOLE").is_ok_and(|v| v == "host");
                 if let (J::Obj(o), false) = (&mut j, kept) {
@@ -204,6 +201,27 @@ impl Api {
             Console::Login | Console::Logout | Console::Me | Console::DemoToken | Console::Comparison => fail(404, "no such endpoint"),
             Console::NoEndpoint => fail(404, "no such endpoint"),
         })
+    }
+    /// What `snowglob bench --save` left, if it did. Anybody may ask, without a key, and the clerk does the file work of everybody:
+    /// so however many ask, it has one reading to do for them at a time. That one is for all who asked before it began.
+    pub(super) fn comparison(&self) -> Result<Arc<Option<J>>, Fail> {
+        let (tx, rx) = mpsc::channel();
+        let first = {
+            let mut g = lock(&self.comparison_for);
+            g.push(tx);
+            g.len() == 1
+        };
+        if first {
+            let who = self.comparison_for.clone();
+            self.hub.defer(move |h| {
+                // Before the file is read: who comes from now on gets the next reading.
+                let who = std::mem::take(&mut *lock(&who));
+                let read = || J::parse(&std::fs::read(h.cfg.data.as_ref()?.join("comparison.json")).ok()?).ok();
+                let j = Arc::new(read());
+                who.iter().for_each(|t| _ = t.send(j.clone()));
+            });
+        }
+        rx.recv_timeout(Duration::from_secs(60)).map_err(|_| (503, "the clerk did not answer".to_string()))
     }
     /// Where a request comes from (`auth::source`).
     pub(super) fn source(&self, r: &Request, from: u64) -> u64 {
