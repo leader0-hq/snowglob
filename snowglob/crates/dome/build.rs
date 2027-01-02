@@ -21,6 +21,8 @@ fn main() {
     build("stub_probe.elf", "-DSNOWGLOB_PROBE");
     build("stub_probe_nowall.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_NOWALL");
     build("stub_probe_fence.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_FENCED");
+    // The program that runs, without the look at who its parent is, for the control of `the_parent_never_goes_on_as_one_of_its_children`.
+    build("stub_any_parent.elf", "-DSNOWGLOB_ANY_PARENT");
     build("stub_memset_probe.elf", "-DSNOWGLOB_MEMSET_PROBE");
     build("stub_memset_probe_control.elf", "-DSNOWGLOB_MEMSET_PROBE -DSNOWGLOB_MEMSET_CONTROL");
 }

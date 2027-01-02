@@ -155,11 +155,15 @@ impl Ca {
     }
 }
 
-/// A file's text, or `None` if there is none. Never by way of a link.
+/// A file's text, or `None` if there is none. Never by way of a link. `O_NONBLOCK`: a pipe in its place is refused at once, not waited for,
+/// as for the keys (`secret.rs`) and the operator's file.
 fn read(p: &Path) -> io::Result<Option<String>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = match std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(p) {
+    // The control of a test (PK_CA_WAITS=1): opened as before, when a pipe held up the start.
+    let wait = snowglob_flake::switch("PK_CA_WAITS").is_ok();
+    let flags = libc::O_NOFOLLOW | if wait { 0 } else { libc::O_NONBLOCK };
+    let mut f = match std::fs::File::options().read(true).custom_flags(flags).open(p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         f => f?,
     };

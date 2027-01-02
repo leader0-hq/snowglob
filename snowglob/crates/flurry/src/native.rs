@@ -818,7 +818,7 @@ mod tests {
         assert!(MAP.contains(&(RAX, 40 + 8 * libc::REG_RAX as usize)));
     }
     /// The tests take processes from the same pool and give their places back, so they take turns.
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn alone() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         start();
@@ -911,7 +911,7 @@ mod tests {
         assert!(wrong > 0, "the control: the bell read before act was always right, {rung} rings");
     }
     /// (page, frame, writable, executable) for each page of the guest, and the number of mappings, as the host has them.
-    fn on_host(pid: i32) -> (Vec<(u64, u64, bool, bool)>, usize) {
+    pub(super) fn on_host(pid: i32) -> (Vec<(u64, u64, bool, bool)>, usize) {
         let (mut all, mut n) = (vec![], 0);
         for l in std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap().lines() {
             let f: Vec<&str> = l.split_whitespace().collect();
@@ -1289,7 +1289,7 @@ mod tests {
     }
     /// One message on the socket to our kernel, as stub.c sends it, with copies of descriptor `fd`.
     /// SAFETY: plain calls.
-    unsafe fn tell(to: i32, msg: [i64; 3], fd: i32, copies: usize) {
+    pub(super) unsafe fn tell(to: i32, msg: [i64; 3], fd: i32, copies: usize) {
         let mut iov = libc::iovec { iov_base: msg.as_ptr() as *mut _, iov_len: 24 };
         let (mut cc, mut h): ([u64; 8], libc::msghdr) = ([0; 8], std::mem::zeroed());
         (h.msg_iov, h.msg_iovlen) = (&mut iov, 1);
@@ -1301,6 +1301,15 @@ mod tests {
             (0..copies).for_each(|i| *libc::CMSG_DATA(cm).cast::<i32>().add(i) = fd);
         }
         libc::sendmsg(to, &h, 0);
+    }
+    /// A listener of the calling process, as stub/enter.h makes one, for the call that a lane stops with.
+    /// SAFETY: plain calls. For a child that is the caller's to end: the filter stays.
+    pub(super) unsafe fn listener() -> i32 {
+        let f = |code: u16, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+        let mut p = [f(0x20, 0, 0, 0), f(0x15, 0, 1, abi::NR_STOP as u32), f(6, 0, 0, 0x7fc0_0000), f(6, 0, 0, 0x7fff_0000)];
+        let g = libc::sock_fprog { len: 4, filter: p.as_mut_ptr() };
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        libc::syscall(libc::SYS_seccomp, 1, 8, &g) as i32
     }
     /// What `start` makes of a worker that sends anything but the truth, with a parent and a worker of the test's own. `lie` gets the
     /// socket, the number of the start, and that of a neighbour, a process that isn't ours. Returned is whether the start was refused,
@@ -1431,10 +1440,12 @@ mod tests {
             assert_eq!(told(|to, id, _| tell(to, [id, 1, 0], to, 1)), ALL, "a helper without its bell");
             assert_eq!(told(|to, id, _| tell(to, [id, 0, 0], to, 3)), ALL, "one descriptor more");
             assert_eq!(told(|to, id, _| tell(to, [id, lanes + 1, 0], to, 2)), ALL, "a lane that there isn't");
+            assert_eq!(told(|to, id, _| tell(to, [id, 0, 0], to, 2)), ALL, "a lane with nothing that it could stop at");
             let both = |to, id, _| {
-                tell(to, [id, 0, 0], to, 2);
+                let l = listener();
+                tell(to, [id, 0, 0], l, 2);
                 if libc::fork() == 0 {
-                    tell(to, [id, 1, 0], to, 2);
+                    tell(to, [id, 1, 0], l, 2);
                     libc::_exit(0);
                 }
             };
@@ -1754,5 +1765,315 @@ mod tests {
         let v1 = "7:memory:/x\n4:pids:/x/y\n0::/\n";
         assert_eq!(pids_max(v1, root, files(&[("/c/pids/x/pids.max", "900"), ("/c/a/pids.max", "1")])), Some(900));
         assert_eq!(pids_max("", root, files(&[("/c/pids.max", "1")])), Some(u64::MAX));
+    }
+}
+/// Starts of confined processes that go wrong, and mappings that are made only in part. A step of the start that the host refuses must leave
+/// no process with the pages of a place that is given to the next one, and an answer of the host's must not be taken for more than it
+/// says: a descriptor for a listener, a number for the process that the rest came from. Each test runs in a process of its own, where the
+/// fault stays; its control takes the check away (`snowglob_flake::switch`), and the same test must then fail.
+#[cfg(test)]
+mod starts {
+    use super::children::children;
+    use super::tests::{alone, listener, on_host, tell};
+    use super::*;
+
+    /// Set in the process that a test starts of itself.
+    const ALONE: &str = "SNOWGLOB_TEST_STARTS";
+    /// One start takes milliseconds. One that never ends is ended, with the test, after so many seconds.
+    const LONG: u32 = 15;
+
+    type Switch = fn(&mut std::process::Command);
+    /// Run the test `name` in a process of its own, with a check taken away by what `switch` sets. Whether it passed, and what it said.
+    fn apart(name: &str, switch: Switch) -> (bool, String) {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", &format!("native::starts::{name}"), "--test-threads=1", "--nocapture"]).env(ALONE, "1");
+        switch(&mut c);
+        let o = c.output().unwrap();
+        let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+        (o.status.success() && said.contains("1 passed"), said)
+    }
+    /// Whether this is the process that runs the test. If not, it has run there, and passed.
+    fn runs_here(name: &str) -> bool {
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let (passed, said) = apart(name, |_| ());
+        assert!(passed, "{said}");
+        false
+    }
+    /// For a control: the test `name` fails without the check that `switch` takes away, and says `why`.
+    fn is_noticed(name: &str, switch: Switch, why: &str) -> String {
+        let (passed, said) = apart(name, |_| ());
+        assert!(passed, "with the check it has to pass: {said}");
+        let (passed, said) = apart(name, switch);
+        assert!(!passed && said.contains(why), "the control noticed nothing, or something else: {said}");
+        said
+    }
+
+    /// One call that the host answers itself and doesn't make: its number, one argument that it must have (which, and its lower half), and the
+    /// error. 0 is the answer 0.
+    #[derive(Clone, Copy)]
+    struct Plant {
+        nr: i64,
+        arg: Option<(u32, u32)>,
+        error: i32,
+    }
+    /// A parent of confined processes as `open_host` starts it, but behind a filter that answers the call `plant`.
+    fn parent(plant: Option<Plant>) -> Host {
+        let exe = snowglob_dome::stub::ELF;
+        let (bin, frames) = (memfd("zygote", exe.len()), memfd("frames", 4096));
+        let (places, [ctl, cmd]) = Places::new();
+        let f = |code: u16, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+        let Plant { nr, arg, error } = plant.unwrap_or(Plant { nr: -1, arg: None, error: 0 });
+        // The number of the call, and the lower half of the argument: where nothing is asked of one, the number again.
+        let (at, want) = arg.map_or((0, nr as u32), |(i, k)| (16 + 8 * i, k));
+        let prog = [
+            f(0x20, 0, 0, 0),
+            f(0x15, 0, 3, nr as u32),
+            f(0x20, 0, 0, at),
+            f(0x15, 0, 1, want),
+            f(6, 0, 0, 0x0005_0000 | error as u32),
+            f(6, 0, 0, 0x7fff_0000),
+        ];
+        let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
+        // SAFETY: plain calls on descriptors of ours and memory that lives across them; the child makes only such that may come between fork
+        // and exec.
+        unsafe {
+            assert_eq!(libc::pwrite(bin.as_raw_fd(), exe.as_ptr().cast(), exe.len(), 0), exe.len() as isize);
+            let mut sv = [0; 2];
+            assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()), 0);
+            let (sock, far) = (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1]));
+            let on = 1i32;
+            assert_eq!(libc::setsockopt(sv[0], libc::SOL_SOCKET, libc::SO_PASSCRED, (&on as *const i32).cast(), 4), 0);
+            let (argv, envp) = ([c"zygote".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
+            let zygote = libc::fork();
+            if zygote == 0 {
+                let hi = [&frames, &ctl, &cmd, &far, &bin].map(|f| libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 100));
+                (0..4).for_each(|i| _ = libc::dup2(hi[i], 3 + i as i32));
+                if plant.is_some()
+                    && (libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || libc::syscall(libc::SYS_seccomp, 1, 0, &fp) != 0)
+                {
+                    libc::_exit(98);
+                }
+                libc::syscall(libc::SYS_execveat, hi[4], c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
+                libc::_exit(99);
+            }
+            drop(far);
+            let mut hello = [0i64; 2];
+            assert_eq!((libc::recv(sv[0], hello.as_mut_ptr().cast(), 16, 0), hello[0]), (16, HELLO), "the parent did not start");
+            // As `open_host` has it: so often we look whether the one we wait for is still there.
+            let t = libc::timeval { tv_sec: 0, tv_usec: 100_000 };
+            assert_eq!(libc::setsockopt(sv[0], libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&t as *const libc::timeval).cast(), 16), 0);
+            Host { sock, places, pause: 0, seq: 0, zygote, armed: Default::default() }
+        }
+    }
+    /// End a parent of ours, and with it what it started.
+    fn end_parent(h: Host) {
+        let pid = h.zygote;
+        drop(h);
+        // SAFETY: plain calls, on a child of ours that nobody has waited for.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
+        }
+    }
+
+    /// Each step of a start that the host may refuse, one at a time, from the start of the process itself to the last call of its first thread. The start is
+    /// refused, and by the time its place is given back, once, no process is left that could map the pages of it; nor does a descriptor of the
+    /// one that failed stay with us. Without a fault the same start works: it is the planted one that ends it.
+    #[test]
+    fn a_start_that_fails_at_any_step_leaves_nobody_with_its_pages() {
+        if !runs_here("a_start_that_fails_at_any_step_leaves_nobody_with_its_pages") {
+            return;
+        }
+        // More than one thread for guests, so that some steps come after others of the same kind were done.
+        NCPU.store(2, Relaxed);
+        let threads = libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_SIGHAND | libc::CLONE_THREAD | libc::CLONE_SYSVSEM;
+        let call = |nr, i, k: i32, error| Some(Plant { nr, arg: Some((i, k as u32)), error });
+        let steps = [
+            ("no fault", None),
+            ("the process", call(libc::SYS_clone, 0, libc::SIGCHLD | libc::CLONE_PIDFD, libc::EAGAIN)),
+            ("its control pages", call(libc::SYS_mmap, 4, 4, libc::ENOMEM)),
+            ("its page of commands", call(libc::SYS_mmap, 4, 5, libc::ENOMEM)),
+            ("the handler of a signal", call(libc::SYS_rt_sigaction, 0, libc::SIGSYS, libc::EINVAL)),
+            ("a bell", Some(Plant { nr: libc::SYS_pipe2, arg: None, error: libc::EMFILE })),
+            ("the signal of a bell", call(libc::SYS_fcntl, 1, 10, libc::EINVAL)),
+            ("whom a bell is for", call(libc::SYS_fcntl, 1, 15, libc::EINVAL)),
+            ("a thread", call(libc::SYS_clone, 0, threads, libc::EAGAIN)),
+            ("a listener", call(libc::SYS_seccomp, 1, 8, libc::EBUSY)),
+            ("a listener that is none", call(libc::SYS_seccomp, 1, 8, 0)),
+            ("a message to us", Some(Plant { nr: libc::SYS_sendmsg, arg: None, error: libc::ENOBUFS })),
+            // After everything was sent: what it got from the host is taken away.
+            ("giving up what it was started with", call(libc::SYS_munmap, 0, 0x10000, libc::ENOMEM)),
+        ];
+        let open = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        for (step, plant) in steps {
+            let mut h = parent(plant);
+            println!("{step}: starts");
+            // SAFETY: a plain call. Should the start never end, this signal ends us.
+            unsafe { libc::alarm(LONG) };
+            let before = open();
+            let started = h.start();
+            // At once: this is the moment from which the place may be another's.
+            let left = children(h.zygote as u32);
+            // SAFETY: as above.
+            unsafe { libc::alarm(0) };
+            assert_eq!(started, plant.is_none(), "{step}: whether it started");
+            if started {
+                assert_eq!((left.len(), h.places.freed()), (1, 0), "{step}");
+                READY.lock().unwrap().clear();
+            } else {
+                assert!(left.is_empty(), "{step}: {left:?} may still map the place that was given back");
+                assert_eq!(h.places.freed(), 1, "{step}: the place was lost, or given back twice");
+                assert_eq!(open(), before, "{step}: descriptors of a start that failed are left");
+            }
+            println!("{step}: ends");
+            end_parent(h);
+        }
+    }
+    /// With any descriptor taken for a listener, the start waits for a stop that never comes: the last step that begins has no end.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_descriptor_taken_for_a_listener_is_noticed() {
+        let name = "a_start_that_fails_at_any_step_leaves_nobody_with_its_pages";
+        let said = is_noticed(name, |c| _ = c.env("PK_ANYDOOR", "1"), "a listener that is none: starts");
+        assert!(!said.contains("a listener that is none: ends"), "{said}");
+    }
+
+    /// The number that the parent gives for the new process is the host's answer to it, passed on. If it isn't that of the process that sent
+    /// everything else, the start is refused and its process ended; the one with that number, which isn't ours, is left alone. Here all the
+    /// rest is honest: listeners, and threads that stop at them.
+    #[test]
+    fn a_number_that_is_not_the_senders_is_no_start() {
+        if !runs_here("a_number_that_is_not_the_senders_is_no_start") {
+            return;
+        }
+        let lanes = NCPU.load(Relaxed) as i64;
+        // SAFETY: plain calls; the children make no others, and allocate nothing.
+        unsafe {
+            let idle = || loop {
+                libc::pause();
+            };
+            let bound = || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            let fork = |f: &dyn Fn()| match libc::fork() {
+                0 => {
+                    bound();
+                    f();
+                    idle()
+                }
+                p => p,
+            };
+            let neighbour = fork(&|| ());
+            let mut sv = [0i32; 2];
+            assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, sv.as_mut_ptr()), 0);
+            let on = 1i32;
+            assert_eq!(libc::setsockopt(sv[0], libc::SOL_SOCKET, libc::SO_PASSCRED, (&on as *const i32).cast(), 4), 0);
+            let far = sv[1];
+            let zygote = fork(&|| {
+                let mut m = [0i64; 2];
+                if libc::recv(far, m.as_mut_ptr().cast(), 16, 0) != 16 {
+                    libc::_exit(1);
+                }
+                let id = m[0];
+                let worker = fork(&|| {
+                    let l = listener();
+                    (0..=lanes).for_each(|i| tell(far, [id, i, 0], l, 2));
+                    (0..=lanes).for_each(|_| {
+                        fork(&|| _ = libc::syscall(abi::NR_STOP as i64, 0, 0, 1));
+                    });
+                });
+                tell(far, [id, NEW, neighbour as i64], -1, 0);
+                while libc::recv(far, m.as_mut_ptr().cast(), 16, 0) != 4 {}
+                // Somebody who doesn't wait for our word has the time to show it.
+                libc::usleep(200_000);
+                libc::kill(worker, libc::SIGKILL);
+                libc::waitpid(worker, std::ptr::null_mut(), 0);
+                tell(far, [id, GONE, 0], -1, 0);
+            });
+            libc::close(far);
+            let (places, _files) = Places::new();
+            let mut h = Host { sock: OwnedFd::from_raw_fd(sv[0]), places, pause: 0, seq: 0, zygote, armed: Default::default() };
+            libc::alarm(LONG);
+            let started = h.start();
+            // At once: this is the moment from which the place may be another's.
+            let left = children(zygote as u32);
+            libc::alarm(0);
+            let lives = libc::waitpid(neighbour, std::ptr::null_mut(), libc::WNOHANG) == 0;
+            libc::kill(neighbour, libc::SIGKILL);
+            libc::waitpid(neighbour, std::ptr::null_mut(), 0);
+            let freed = h.places.freed();
+            end_parent(h);
+            assert!(!started, "a process that sent nothing was taken for the one that we started");
+            assert!(lives, "a process that isn't ours was ended");
+            assert!(left.is_empty(), "{left:?} may still map the place that was given back");
+            assert_eq!(freed, 1, "the place was lost, or given back twice");
+        }
+    }
+    /// With the place given back at once, the process that is still to be ended maps it. Here and not in the test of each step, whose processes
+    /// end by themselves, and soon.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_place_given_back_before_its_process_is_gone_is_noticed() {
+        is_noticed(
+            "a_number_that_is_not_the_senders_is_no_start",
+            |c| _ = c.env("PK_EARLY", "1"),
+            "may still map the place that was given back",
+        );
+    }
+    /// With the number believed, the neighbour is taken for the new process.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_number_that_is_believed_is_noticed() {
+        is_noticed(
+            "a_number_that_is_not_the_senders_is_no_start",
+            |c| _ = c.env("PK_NAMED", "1"),
+            "a process that sent nothing was taken for the one that we started",
+        );
+    }
+
+    /// The host refuses one of several changes to a process's mappings, and what came after it isn't done: a page that was to go is still there.
+    /// Nothing runs in that process again, and nobody gets it: the next one of the same guest is another, with no page of the last.
+    #[test]
+    fn a_process_whose_mappings_changed_in_part_is_not_used_again() {
+        if !runs_here("a_process_whose_mappings_changed_in_part_is_not_used_again") {
+            return;
+        }
+        let _one = alone();
+        const PAGE: u64 = 0x400;
+        // SAFETY: a frame of the test's own, which no guest sees.
+        let frame = unsafe { snowglob_flake::Frame::extent(1) }.next().unwrap();
+        let page = HostPage { ptr: frame.ptr(), writable: true, exec: false };
+        let who = || Who { fixed: [3; 9], groups: Arc::new([]) };
+        let used = Arc::new(Used::default());
+        let mut s = Shadow { used: used.clone(), ..Default::default() };
+        s.run_as(who());
+        s.put(PAGE, &page);
+        assert!(s.sync(), "an ordinary mapping");
+        let first = s.stub.clone().unwrap();
+        let has = |pid: i32| on_host(pid).0.iter().any(|p| p.0 == PAGE);
+        assert!(has(first.pid), "the page is not where it was put");
+        // No page lies there, so the host refuses to change its rights.
+        s.ops.push(Op([10, (PAGE + 64) << 12, 4096, 1, 0, 0, 0, 0]));
+        s.unmap(PAGE, PAGE + 1);
+        let went = s.sync();
+        assert!(has(first.pid), "the page went although the change before it was refused: nothing was planted");
+        assert!(!went, "changes that were made in part count as made, and a page is mapped that the guest gave up");
+        s.recycle();
+        assert!(used.idle.lock().unwrap().is_empty(), "it waits to be used again");
+        s.run_as(who());
+        assert!(s.sync());
+        let next = s.stub.clone().unwrap();
+        assert!(!Arc::ptr_eq(&first, &next), "it is used again");
+        assert_eq!(on_host(next.pid), (vec![], 0), "the next one has pages already");
+    }
+    /// With a refusal taken for the end of the work, the guest runs on with the page that it gave up.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn changes_made_in_part_that_count_as_made_are_noticed() {
+        is_noticed(
+            "a_process_whose_mappings_changed_in_part_is_not_used_again",
+            |c| _ = c.env("PK_HALFWAY", "1"),
+            "changes that were made in part count as made",
+        );
     }
 }

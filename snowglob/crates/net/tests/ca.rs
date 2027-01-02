@@ -122,6 +122,63 @@ fn the_key_is_not_reached_through_a_link() {
         std::fs::remove_dir_all(d).unwrap();
     }
 }
+/// What is not a plain file where the key or the certificate belongs, also under the names of a start that was stopped: refused at once, with
+/// nothing read from it, written or taken away. A pipe that nobody writes to would hold up the start of the broker for ever.
+#[test]
+fn what_is_not_a_plain_file_is_refused_at_once() {
+    use std::os::unix::fs::FileTypeExt;
+    for name in ["ca.key", "ca.crt", "ca.key.new", "ca.crt.new"] {
+        for kind in ["a pipe", "a directory", "a socket"] {
+            let d = place();
+            Ca::load_or_create(&d).unwrap();
+            // In the place of the one file, or of what a stopped start left of it, with its name not given yet.
+            std::fs::remove_file(d.join(name.trim_end_matches(".new"))).unwrap();
+            let p = d.join(name);
+            match kind {
+                "a pipe" => {
+                    let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+                    // SAFETY: a plain call with a path that ends in a zero.
+                    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+                }
+                "a directory" => std::fs::create_dir(&p).unwrap(),
+                _ => drop(std::os::unix::net::UnixListener::bind(&p).unwrap()),
+            }
+            let names = || {
+                let mut l: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+                l.sort();
+                l
+            };
+            let before = names();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let at = d.clone();
+            std::thread::spawn(move || tx.send(Ca::load_or_create(&at).map(|_| ()).map_err(|e| e.to_string())));
+            let got = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| panic!("{kind} at {name} is waited for"));
+            let e = got.expect_err(&format!("{kind} at {name} is taken"));
+            assert!(e.contains(name), "{kind} at {name}: {e}");
+            assert_eq!(names(), before, "{kind} at {name}: something was made or taken away");
+            let m = std::fs::symlink_metadata(&p).unwrap().file_type();
+            assert!(m.is_fifo() || m.is_dir() || m.is_socket(), "{kind} at {name} was replaced");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+}
+/// The control of the test above: opened as before (PK_CA_WAITS=1), a pipe is waited for.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn with_a_pipe_opened_to_wait_it_is_noticed() {
+    let run = |fault: bool| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if fault {
+            c.env("PK_CA_WAITS", "1");
+        }
+        let out = c.args(["--exact", "what_is_not_a_plain_file_is_refused_at_once"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success() && text.contains("1 passed"), text.contains("a pipe at ca.key is waited for"))
+    };
+    assert_eq!(run(false), (true, false), "without the fault");
+    assert_eq!(run(true), (false, true), "with it");
+}
+
 /// The control of the test of a stop while the pair is written: with the two written under their names one after the other
 /// (PK_CA_IN_PLACE=1), as before the repair, a stop between them leaves a pair that the next start refuses, and the test fails.
 #[test]

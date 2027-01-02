@@ -198,7 +198,9 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
-        mm::tests::the_control_of_writing_ahead || rc=1
+        mm::tests::the_control_of_writing_ahead native::starts::a_descriptor_taken_for_a_listener_is_noticed \
+        native::starts::a_place_given_back_before_its_process_is_gone_is_noticed native::starts::a_number_that_is_believed_is_noticed \
+        native::starts::changes_made_in_part_that_count_as_made_are_noticed || rc=1
     # Not controls, but only builds with the feature have them.
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
@@ -224,13 +226,13 @@ controls() {
         wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
-        front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
+        front::tests::a_pipe_taken_for_a_key_file_is_noticed front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
         with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
-        with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
+        with_the_pair_written_in_place_a_stop_between_is_noticed with_a_pipe_opened_to_wait_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test operator "${r[@]}" --exact \
         a_file_replaced_after_its_check_is_not_what_is_read with_the_file_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
@@ -265,7 +267,7 @@ controls() {
         front::tests::the_control_gives_a_new_tenant_the_whole_task_limit \
         api::tests::a_template_that_is_gone_after_a_build_is_not_indexed \
         session::tests::coming_counters_never_wrap_during_concurrent_updates \
-        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed || rc=1
+        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed auth::tests::a_pipe_taken_for_a_key_file_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }

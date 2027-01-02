@@ -64,8 +64,9 @@ impl Senders {
         *self.first.get_or_insert(who) == who
     }
     /// The new process, if it is the one that sent everything.
+    /// PK_NAMED=1, a control: the number that the parent named counts, whoever sent the rest.
     pub(super) fn new_one(&self) -> Option<i32> {
-        self.named.filter(|p| self.first == Some(*p))
+        self.named.filter(|p| self.first == Some(*p) || snowglob_flake::switch("PK_NAMED").is_ok())
     }
 }
 /// The slot a worker's lane message claims, if the start has one. A start waits for `lanes + 1` descriptors, placed at
@@ -761,7 +762,11 @@ impl Host {
         }
     }
     /// Have the process of the start `id` ended by its parent, and wait until it is gone.
+    /// PK_EARLY=1, a control: the place is given back at once, whoever still maps it.
     pub(super) fn end(&mut self, id: u64, place: Place) {
+        if snowglob_flake::switch("PK_EARLY").is_ok() {
+            return self.refused(place);
+        }
         // SAFETY: 4 bytes.
         if unsafe { libc::send(self.sock.as_raw_fd(), [0u8; 4].as_ptr().cast(), 4, libc::MSG_NOSIGNAL) } != 4 {
             orphaned();
@@ -809,8 +814,15 @@ impl Host {
                 return false;
             };
             // Wake the other side on this CPU: it is about to run and we are about to sleep.
+            // What is no listener at all says so to this call (a host that only doesn't know the flag says EINVAL): then nobody would
+            // ever stop there, and a host that is asked first whether somebody is left would wait for ever.
             // SAFETY: a call without pointers.
-            unsafe { libc::ioctl(fds[0].as_raw_fd(), 0x4008_2104, 1u64) };
+            let set = unsafe { libc::ioctl(fds[0].as_raw_fd(), 0x4008_2104, 1u64) };
+            if set < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOTTY) && !any_door() {
+                drop((fds, sent));
+                self.end(id, place);
+                return false;
+            }
             sent[slot] = Some(fds);
         }
         let Some(pid) = by.new_one() else {
@@ -852,6 +864,10 @@ impl Host {
         self.pause = 0;
         true
     }
+}
+/// PK_ANYDOOR=1, a control: a worker's descriptor is taken for a listener, whatever it is.
+fn any_door() -> bool {
+    snowglob_flake::switch("PK_ANYDOOR").is_ok()
 }
 /// The parent of the confined processes is gone, and they with it. We may not start another, and to report it as a
 /// crash of the machine would cost every machine its latest changes. Whoever started us will do it again, and what
@@ -904,7 +920,8 @@ impl Stub {
                 let ok = h.as_mut().is_some_and(|h| h.run(&ops));
                 #[cfg(feature = "hostile")]
                 snowglob_flake::book::end(self.pid);
-                if ok {
+                // PK_HALFWAY=1, a control: commands that the host refused in the middle count as carried out.
+                if ok || snowglob_flake::switch("PK_HALFWAY").is_ok() {
                     self.queue.lock().unwrap().done(then);
                 } else {
                     // Nobody knows how far it came: it weighs the most until it is gone.

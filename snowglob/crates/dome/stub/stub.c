@@ -142,7 +142,10 @@ static __attribute__((noreturn)) void child(int slot,int lanes){
   // clone, so it alone is (re)set here, and checked. It must stay after the clone, with the getppid recheck below.
   if(sc(__NR_prctl,PR_SET_PDEATHSIG,SIGKILL,0,0))give_up();
   // It may have died before we asked, and then no signal comes: we would spin for ever.
+  // And should the host have answered the clone with 0 where there is no new process, this is the parent of all itself, and ends here.
+#ifndef SNOWGLOB_ANY_PARENT
   if(sc(__NR_getppid,0,0,0,0)!=the_parent)DIE(31);
+#endif
   // Only a missing page of the pool may interrupt the handler, and only while it answers a call.
   struct ksa a={handler,SA_SIGINFO|SA_ONSTACK|0x04000000,restorer,~0ul},y=a;y.mask&=~(1ul<<(SIGSEGV-1)|1ul<<(SIGBUS-1));
   int sigs[]={SIGSYS,SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGTRAP,SIGURG};

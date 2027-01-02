@@ -131,7 +131,7 @@ pub fn move_keys(data: &Path, tenant: &str) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let m = f.metadata()?;
-    if !m.is_file() || m.len() > KEYS_MAX {
+    if !(m.is_file() || any_kind()) || m.len() > KEYS_MAX {
         return Err(io::Error::other(format!("{} is not a key file", old.display())));
     }
     let mut b = Vec::new();
@@ -151,6 +151,10 @@ pub fn move_keys(data: &Path, tenant: &str) -> io::Result<()> {
     std::fs::remove_file(&old)?;
     let _ = std::fs::remove_file(old.with_extension("lock"));
     Ok(())
+}
+/// The control of a test (PK_ANYKIND=1): what is opened as a key file counts as one, whatever it is.
+fn any_kind() -> bool {
+    snowglob_flake::switch("PK_ANYKIND").is_ok()
 }
 /// What a worker reads from its link before anything else, and a cookie ends with.
 pub const TAG: usize = 64;
@@ -239,7 +243,7 @@ struct Look {
 fn key_file(f: &Path) -> Option<(Mark, Vec<u8>)> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(f).ok()?;
-    let m = f.metadata().ok().filter(|m| m.is_file())?;
+    let m = f.metadata().ok().filter(|m| m.is_file() || any_kind())?;
     let mut b = vec![];
     f.take(KEYS_MAX + 1).read_to_end(&mut b).ok()?;
     Some((mark_of(&m)?, b))
@@ -585,6 +589,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "another tenant's", "written through a link");
         assert_eq!(std::fs::read_to_string(keys_of(&c, "cove")).unwrap(), "cove's");
         let _ = std::fs::remove_dir_all(&root);
+    }
+    /// A tenant's process may put anything where its key file is. What is no plain file is refused at once, by who moves an older file and
+    /// by who reads the keys, without a byte of it taken for one: a pipe that nobody writes to would hold up the start of the front, and
+    /// with it every tenant.
+    #[test]
+    fn a_key_file_that_is_no_plain_file_is_refused_at_once() {
+        let root = std::env::temp_dir().join(format!("snowglob-front-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (i, kind) in ["a pipe", "a directory", "a socket"].into_iter().enumerate() {
+            let t = format!("t{i}");
+            let d = tenant_dir(&root, &t);
+            std::fs::create_dir_all(&d).unwrap();
+            let old = d.join("keys.json");
+            match kind {
+                "a pipe" => assert!(std::process::Command::new("mkfifo").arg(&old).status().unwrap().success()),
+                "a directory" => std::fs::create_dir(&old).unwrap(),
+                _ => drop(std::os::unix::net::UnixListener::bind(&old).unwrap()),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (at, file) = (d.clone(), old.clone());
+            std::thread::spawn(move || tx.send((move_keys(&at, &t).is_err(), key_file(&file).is_none())));
+            let (left, unread) = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{kind} is waited for"));
+            assert!(left, "{kind} was moved as if it were a key file");
+            assert!(unread, "{kind} was read as if it were a key file");
+            assert!(old.symlink_metadata().is_ok_and(|m| !m.is_file()), "{kind} is gone or was replaced");
+            assert!(!keys_of(&d, &format!("t{i}")).exists(), "{kind}: a key file was made of it");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    /// The control of the test above: without a look at what was opened (PK_ANYKIND=1), a pipe is an empty key file.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_pipe_taken_for_a_key_file_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ANYKIND", "1");
+            }
+            let o = c.args(["--exact", "front::tests::a_key_file_that_is_no_plain_file_is_refused_at_once"]).output().unwrap();
+            let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+            (o.status.success() && text.contains("1 passed"), text.contains("a pipe was moved as if it were a key file"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A whole record of a key file, as `Keys::dump` writes it: the front refuses a file with fields missing, as the tenant's process does.
     fn record(hash: &str, tenant: &str) -> String {
