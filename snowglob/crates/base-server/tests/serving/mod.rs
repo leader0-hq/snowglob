@@ -339,13 +339,15 @@ pub fn stream(s: &Server, name: &str, cmd: &str) -> TcpStream {
     t.write_all(q.as_bytes()).unwrap();
     t
 }
-/// The cargo target directory that this test is built in: the one above `CARGO_TARGET_TMPDIR` that holds `CACHEDIR.TAG`. Cargo 1.100
-/// put test programs deeper below it (under `build/`), so a fixed number of `parent()` steps no longer reaches it.
+/// The cargo target directory that this test is built in: the one above `CARGO_TARGET_TMPDIR` that holds the profile directory
+/// (`debug` or `release`) or `CACHEDIR.TAG`. Cargo 1.100 put test programs deeper below it (under `build/`), so a fixed number of
+/// `parent()` steps no longer reaches it. `CACHEDIR.TAG` alone is not enough: a restored build cache may not carry it.
 pub fn target_dir() -> PathBuf {
     let start = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     let mut dir = start.as_path();
     loop {
-        if dir.join("CACHEDIR.TAG").is_file() {
+        if dir.join("CACHEDIR.TAG").is_file() || dir.join(profile).is_dir() {
             return dir.to_path_buf();
         }
         match dir.parent() {
