@@ -11,7 +11,7 @@ interest in the market. **[C]** the vendor's own claim or documentation. **[U]**
 **[I]** our inference. All pages were read on 2026-12-24 unless the row gives another date; the date shown is that of the
 measurement or publication. Numbers from different rows were taken on different hardware and must not be divided by each other.
 
-No number here comes from snowglob. Where snowglob's state is mentioned, it is from [ROADMAP.md](ROADMAP.md).
+No number here comes from snowglob.
 
 ## 1. Conclusions
 

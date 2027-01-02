@@ -198,7 +198,9 @@ what the reference refused) went with those engines, which were removed in Decem
   of the server with the invariant it rests on and where that is checked ([UNSAFE.md](UNSAFE.md), kept complete by
   `scripts/unsafe-list.py`, step `unsafe` of `check.sh`). Most of its rows rest on reading alone (the counts stand at its top), and
   nothing has run under Miri, a sanitizer or a race checker.
-- Coverage-guided fuzzing of the file system, image unpacking, ELF loading, system calls, HTTP and the log's decoding.
+- Coverage-guided fuzzing of system calls, of the file system's operations and of image unpacking into it. Decoders have targets since
+  January 2027 (`fuzz/targets/fuzz_targets/`, run every night): stored files, ELF headers, tar, decompression, image configuration,
+  HTTP on both sides, the broker's messages, network policies, JSON, and the records of both logs. They run without a sanitizer.
 - `--multi` with real images under the hostile tests.
 - The numbers of namespaces (their inodes in `/proc/PID/ns`) still come from a 32-bit count that gives none back
   (`next_serial`, `crates/crystal/src/nspace.rs`), where Linux gives freed ones again; they would come round after 2^32 namespaces.

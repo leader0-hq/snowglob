@@ -1,0 +1,6 @@
+GET / HTTP/1.1
+Host: api.example.com
+Connection: keep-alive, Authorization
+X-A: gone
+X-B: kept
+

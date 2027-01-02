@@ -371,7 +371,7 @@ A key **may manage** its tenant, or not. One that may signs in here, sees the te
 
 | method and path | body | reply |
 |---|---|---|
-| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `Origin` or `X-Forwarded-Proto` says that the browser came over https. An API key that may manage works as well as the admin token, but makes and revokes no keys; one that may not gets 403. A key keeps its 16 newest sign-ins; a newer one signs the oldest out |
+| `POST login` | `{token}` | `{ok}` and an `HttpOnly` cookie, `Secure` too if `--public-url` begins with `https://` or `X-Forwarded-Proto` is `https`. An API key that may manage works as well as the admin token, but makes and revokes no keys; one that may not gets 403. A key keeps its 16 newest sign-ins; a newer one signs the oldest out |
 | `POST logout` | | `{ok}` |
 | `GET me` (no auth) | | `{authenticated:false}` or `{authenticated:true, user:{name, tenant_id, tier:"local", limits:{rate_limit_rps, burst_capacity, max_in_flight, max_active_keys}}}` |
 | `GET keys` | | `{keys:[{key_id, prefix, label, active, rate_limit_rps, max_in_flight, requests_total, created_unix}]}`. Only for a key that may manage |

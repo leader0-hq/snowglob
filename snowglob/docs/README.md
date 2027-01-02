@@ -34,7 +34,7 @@ Working papers of the project. They say what was true, tried or planned on their
 
 | | |
 |---|---|
-| [KNOWN_ISSUES.md](KNOWN_ISSUES.md), [ROADMAP.md](ROADMAP.md) | open faults; plans |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | open faults |
 | [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md) | what was found; the brief for a review. To report something: [SECURITY.md](../../SECURITY.md) |
 | [THREAT_MODEL.md](THREAT_MODEL.md), [ATTACK_SURFACE.md](ATTACK_SURFACE.md), [UNSAFE.md](UNSAFE.md) | for that review: assets, attackers and boundaries; where hostile bytes come in; every `unsafe` of the server and what it rests on |
 | [COMPETITION.md](COMPETITION.md), [ALTERNATIVES.md](ALTERNATIVES.md), [RESEARCH.md](RESEARCH.md) | other projects, newest first; earlier work |
