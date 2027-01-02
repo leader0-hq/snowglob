@@ -382,6 +382,12 @@ fn a_netlink_type_beyond_the_last_is_refused() {
 fn errors_of_route_netlink_are_as_in_linux() {
     against_linux("nl_errors")
 }
+/// A change by netlink needs the rights of who opened the socket, too, as on Linux, unless the message names an address.
+/// Ours looked at the sender alone.
+#[test]
+fn a_change_by_netlink_needs_the_rights_of_the_opener() {
+    against_linux("nl_opener")
+}
 /// A change of a link that names nothing to change must not take lo down under the programs that use it.
 #[test]
 fn a_change_of_no_flag_by_netlink_leaves_lo_up() {
@@ -1728,11 +1734,32 @@ fn connect_over_closed() {
     });
     against_linux_but("connect_over_closed", &new_old.iter().flatten().map(|(n, o)| (n.as_str(), o.as_str())).collect::<Vec<_>>())
 }
+/// An open of a FIFO that waits for the other side stays with the file that it found, whatever becomes of the path, and is counted
+/// there for as long as it waits. We looked the path up again when the other side came: the open failed, waited at another FIFO, or
+/// made a file (O_CREAT), and the first FIFO went on counting it.
+#[test]
+fn a_waiting_open_of_a_fifo_stays_with_its_file() {
+    against_linux("fifo_open_waits")
+}
+/// Once the other side has come, a waiting open of a FIFO has succeeded, also if its process is stopped or a handler is due before its
+/// thread has a turn. We began the call again then, or ended it: the byte of a partner that had closed already was lost, and the open
+/// waited for ever.
+#[test]
+fn an_open_of_a_fifo_whose_partner_came_has_succeeded() {
+    against_linux("fifo_partner_was_here")
+}
 /// Shutting down a TCP listener for writing ends nothing, but wakes who waits for news of it, as on Linux: an edge-triggered
 /// epoll_wait tells of the connection that is still queued once more (issue #354). Nobody was woken. The owner of an O_ASYNC listener gets no SIGIO for it.
 #[test]
 fn listener_shutdown_wakes() {
     against_linux("listener_shutdown_wakes")
+}
+/// A TCP socket that was shut down before `connect`, at a listener that was shut down before `listen`: still a connection, as on Linux.
+/// Each end hears of the other's close, disconnect or shutdown, and the connections that are made afterwards go on when the old end is
+/// closed. We took it for one that is over, so the accepted end was told nothing and kept the number of a socket that was gone.
+#[test]
+fn shut_then_connect() {
+    against_linux("shut_then_connect")
 }
 
 /// A client that waits in connect for room at an AF_UNIX listener goes on waiting when the listener is shut down, as on Linux, and

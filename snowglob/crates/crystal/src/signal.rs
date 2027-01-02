@@ -525,6 +525,7 @@ impl K<'_> {
                             return false;
                         }
                         crate::trace!("[{pid}] killed by signal {}", s.sig);
+                        self.leave_fifo();
                         self.connects_end();
                         self.m.exit_group(pid, s.sig); // no core file, so no bit for one
                         let _ = d;
@@ -538,15 +539,11 @@ impl K<'_> {
                 let (nr, a) = arch::translate(x[17], [x[10], x[11], x[12], x[13], x[14], x[15]]);
                 let tid = self.m.cur;
                 self.m.futexes.retain(|w| w.tid != tid);
+                self.leave_fifo();
                 let t = self.task_mut();
                 let (mut done, until, went) = (t.done, t.until, t.mmsg);
                 let timed = until.is_some();
                 (t.in_sys, t.until, t.done, t.mmsg) = (false, None, 0, 0);
-                if nr == 56 && done > 0 {
-                    let flags = a[2] as u32;
-                    self.fifo_abort(done, flags);
-                    done = 0;
-                }
                 if let (101 | 115, Some(u)) = (nr, until) {
                     // nanosleep(req, rem), clock_nanosleep(clock, flags, req, rem)
                     let rem = if nr == 101 {

@@ -516,7 +516,9 @@ fn a_loss_on_a_nearly_full_disk_is_found() {
     let lib = Disk::library(&base);
     let filler = disk.join("filler");
     let c = Case { base: &base, lib: &lib, key: &s.key, mode: "early-delta", before: &before, full: Some(&filler) };
-    let r = c.run("one", Fault::Io, 0, 0);
+    // A run that ended before its first look says nothing, and is done again.
+    let r = (0..TRIES).map(|_| c.run("one", Fault::Io, 0, 0)).find(|r| !(r.void && r.wrong.is_empty() && r.not_judged.is_empty()));
+    let r = r.unwrap_or_else(|| panic!("{VOID}, {TRIES} times"));
     let all = r.wrong.join("\n");
     println!("{all}\nnot judged:\n{}", r.not_judged.join("\n"));
     assert!(!all.is_empty(), "nothing was found, though each start forgot what was acknowledged last");
@@ -529,6 +531,13 @@ fn a_loss_on_a_nearly_full_disk_is_found() {
 /// A checkpoint that could not be flushed, and the next one, which can. The first one is a hole for ever, so the second one may not stand
 /// behind it in the same file: a start would read no further than the hole, and the log no longer has what the file should have.
 fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
+    assert!((0..TRIES).any(|_| one_checkpoint_after_a_failed_flush(name, mode)), "{VOID}, {TRIES} times");
+}
+/// The server was killed in the middle of a note (`Disk::killed`): that run is neither good nor bad, and is done again, so often at most.
+const VOID: &str = "killed while it wrote a note: nothing can be said";
+const TRIES: u32 = 5;
+/// Whether something can be said of this run.
+fn one_checkpoint_after_a_failed_flush(name: &str, mode: &'static str) -> bool {
     let mode = really(mode);
     let mut s = Server::new(name, mode);
     let base = beside(&s.dir, "base");
@@ -579,7 +588,11 @@ fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
     }
     append(&s);
     s.crash();
-    assert!(disk.killed());
+    if !disk.killed() {
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_file(&lib);
+        return false;
+    }
     disk.model().unwrap().after(Lost::Contents, &after);
     s.child = Server::start(&after, s.port, mode);
     println!("{mode}: {failed} flushes of a checkpoint failed");
@@ -591,6 +604,7 @@ fn checkpoint_after_a_failed_flush(name: &str, mode: &'static str) {
     }
     let _ = std::fs::remove_file(after.with_extension("log"));
     let _ = std::fs::remove_file(&lib);
+    true
 }
 #[test]
 fn a_checkpoint_after_a_failed_flush_delta() {
@@ -630,6 +644,10 @@ fn on_a_disk(s: &mut Server, lib: &Path, base: &Path, plant: Option<&'static str
     disk
 }
 fn crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'static str>) -> Result<(), String> {
+    let mut runs = (0..TRIES).map(|_| one_crash_after_a_failed_checkpoint(name, case, plant));
+    runs.find(|r| !r.as_ref().is_err_and(|e| e == VOID)).unwrap_or_else(|| Err(format!("{VOID}, {TRIES} times")))
+}
+fn one_crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'static str>) -> Result<(), String> {
     let mode = "delta";
     let mut s = Server::new(name, mode);
     let (base, after, dir) = (beside(&s.dir, "base"), beside(&s.dir, "after"), s.dir.clone());
@@ -670,6 +688,12 @@ fn crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'sta
         let y = |addr: (&str, &str)| Client::new(addr.0, addr.1).and_then(|mut c| c.call("GET", "/v1/sessions/k/files?path=y", b""));
         let put = Client::new(addr.0, addr.1).and_then(|mut c| c.call("PUT", "/v1/sessions/k/files?path=y", &[8; 40_000]));
         one(addr, "k", all.get_mut("k").unwrap(), 2);
+        let segments = || {
+            let names = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok());
+            names.filter(|n| n.starts_with("wal-0")).collect::<std::collections::BTreeSet<_>>()
+        };
+        // `y` is in this one or in one before it.
+        let with_y = segments().pop_last();
         if put.as_ref().map_or(true, |r| r.0 != 200) || !all["k"].made {
             return Err(format!("k was not stored before any fault: {put:?} {all:?}"));
         }
@@ -696,9 +720,17 @@ fn crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'sta
         one(addr, "k", all.get_mut("k").unwrap(), 3);
         // Another session fills the log and is stored, so that it can be cut: not so much that `k` would be far behind and stored again for
         // that reason alone (`retire`). After a start the log must be cut, once `k` is stored again; while it runs only a wrong
-        // checkpoint of `k` lets it go past the one that failed.
-        let first =
-            || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_str().unwrap().starts_with("wal-0")).min();
+        // checkpoint of `k` lets it go past the one that failed. With that planted, no more is written once the log was cut: on a slow disk
+        // it grows more in the same rounds, `k` is stored again, rightly, and nothing is lost that could be found.
+        let first = || segments().pop_first();
+        let planted = plant.is_some() && case == Failed::Running;
+        let cut = |most: Duration| {
+            let t0 = Instant::now();
+            while first() <= with_y && t0.elapsed() < most {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            first() > with_y
+        };
         let (was, t0) = (first(), Instant::now());
         for round in 0.. {
             if case == Failed::Running && round == 3 || case == Failed::AfterStart && first() != was {
@@ -709,17 +741,23 @@ fn crash_after_a_failed_checkpoint(name: &str, case: Failed, plant: Option<&'sta
             }
             fill(1)?;
             call(addr, "POST", "/b/park", "");
+            if planted && cut(Duration::from_secs(3)) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(300));
         }
         // The log is cut once a second.
         std::thread::sleep(Duration::from_millis(1500));
+        if planted && !cut(Duration::from_secs(20)) {
+            return Err(format!("the log is never cut past a wrong checkpoint\n{}", log_of(&dir)));
+        }
         one(addr, "k", all.get_mut("k").unwrap(), 4);
         if !all.values().all(|s| s.made && s.told.iter().all(|t| t.1)) {
             return Err(format!("not acknowledged while the disk was well: {all:?}"));
         }
         s.crash();
         if !disk.killed() {
-            return Err("killed while it wrote a note: nothing can be said".into());
+            return Err(VOID.into());
         }
         for l in [Lost::Contents, Lost::All] {
             disk.model().unwrap().after(l, &after);

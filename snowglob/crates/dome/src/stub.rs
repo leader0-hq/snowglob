@@ -36,7 +36,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_stub_builds_without_a_warning() {
-        const BUILDS: [(&str, &str); 6] = include!("../stub/builds.rs");
+        const BUILDS: &[(&str, &str)] = &include!("../stub/builds.rs");
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("stub");
         if !from.join("build.sh").exists() || std::process::Command::new("gcc").arg("--version").output().is_err() {
             return crate::not_run::not_run("the sources of the stub or gcc are not here");
@@ -247,6 +247,85 @@ mod tests {
         );
         // Control: no filter, so the probe applies the lock and reaches its own exit(0).
         assert_eq!(run(0, 0, None), 0, "control: the probe did not complete without a filter");
+    }
+
+    /// The process that starts the others goes on as a new one where its clone answers 0. That is the host's word, and here it says so without
+    /// a new process (a filter answers in its place). It must end then, before it sends a descriptor: as a worker it would run guest code
+    /// without being the child of anybody who can end it, and nobody would be left to start others. The controls: with an honest host a
+    /// worker sends its descriptors, and with the look at the parent left out (`_any_parent`) the one that is no worker does.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_parent_never_goes_on_as_one_of_its_children() {
+        let _s = serial();
+        use std::os::fd::AsRawFd;
+        // Whether descriptors came for an order to start one, whether they came from the process that got the order, and its exit code.
+        let order = |elf: &[u8], lies: bool| -> (bool, bool, i32) {
+            // SAFETY: between fork and execve only async-signal-safe calls; the parent reaps its one child.
+            unsafe {
+                let bin = memfd("zygote", elf.len());
+                cvt(libc::pwrite(bin.as_raw_fd(), elf.as_ptr().cast(), elf.len(), 0) as i64, "write the program");
+                let (frames, ctl, cmd) = (memfd("frames", 4096), memfd("ctl", 8 * 0x8000), memfd("cmd", 0x10000));
+                let mut sv = [0; 2];
+                cvt(libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) as i64, "socketpair");
+                let (ours, theirs) = (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1]));
+                let f = |code: u16, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+                // The clone for a process, and not the one for a thread, is answered with 0.
+                let prog = [
+                    f(0x20, 0, 0, 0),
+                    f(0x15, 0, 3, libc::SYS_clone as u32),
+                    f(0x20, 0, 0, 16),
+                    f(0x15, 0, 1, (libc::SIGCHLD | libc::CLONE_PIDFD) as u32),
+                    f(0x06, 0, 0, 0x0005_0000),
+                    f(0x06, 0, 0, 0x7fff_0000),
+                ];
+                let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr().cast_mut() };
+                let (argv, envp) = ([c"zygote".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
+                let pid = cvt(libc::fork() as i64, "fork") as i32;
+                if pid == 0 {
+                    libc::alarm(60);
+                    let hi = [&frames, &ctl, &cmd, &theirs, &bin].map(|f| libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 100));
+                    (0..4).for_each(|i| _ = libc::dup2(hi[i], 3 + i as i32));
+                    if lies
+                        && (libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                            || libc::prctl(libc::PR_SET_SECCOMP, 2, &fp as *const _ as libc::c_ulong, 0, 0) != 0)
+                    {
+                        libc::_exit(98);
+                    }
+                    libc::syscall(libc::SYS_execveat, hi[4], c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
+                    libc::_exit(99);
+                }
+                drop(theirs);
+                // A worker that has started waits for us, so this is how long we do. Most ends come before, with the end of the link.
+                let t = libc::timeval { tv_sec: 20, tv_usec: 0 };
+                libc::setsockopt(ours.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&t as *const libc::timeval).cast(), 16);
+                let mut m = [0i64; 3];
+                let mut hear = || (libc::recv(ours.as_raw_fd(), m.as_mut_ptr().cast(), 24, 0), m);
+                let hello = hear();
+                assert_eq!((hello.0, hello.1[0]), (16, 0x6d6f_7465_6c6f_636b), "the program did not start");
+                // The first place, one thread for guests.
+                assert_eq!(libc::send(ours.as_raw_fd(), [0i64, 1].as_ptr().cast(), 16, libc::MSG_NOSIGNAL), 16);
+                let (mut came, mut own) = (false, false);
+                // {start, what, who}: 0 and 1 come with descriptors, -2 names the new process, and -1 says that there is none.
+                while let (24, [_, what, who]) = hear() {
+                    if what == 0 || what == 1 {
+                        (came, own) = (true, who == pid as i64);
+                        break;
+                    }
+                }
+                drop(ours);
+                // It reads the end of the link, if it isn't a worker by now that never looks at it.
+                if own {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                let what = "the parent in the_parent_never_goes_on_as_one_of_its_children";
+                let st = crate::testwait::wait_pid(pid, what, crate::testwait::DEADLINE);
+                (came, own, if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { -1 })
+            }
+        };
+        let any = include_bytes!(concat!(env!("OUT_DIR"), "/stub_any_parent.elf"));
+        assert_eq!(order(super::ELF, false), (true, false, 0), "the control: with an honest host a worker sends its descriptors");
+        assert_eq!(order(super::ELF, true), (false, false, 31), "the parent went on as a worker");
+        assert_eq!(order(any, true), (true, true, -1), "the control: without the look at the parent it goes on");
     }
 
     #[cfg(target_arch = "x86_64")]

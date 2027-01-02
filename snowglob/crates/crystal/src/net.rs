@@ -45,8 +45,8 @@ pub struct Recv {
 }
 /// An address as the program wrote it. What it means depends on the socket.
 pub struct Raw {
-    b: [u8; 128],
-    len: usize,
+    pub(crate) b: [u8; 128],
+    pub(crate) len: usize,
 }
 impl Raw {
     fn family(&self) -> u16 {
@@ -104,6 +104,9 @@ const UNACCEPTED: i32 = 8;
 /// A TCP socket whose blocking connect waits for room at a full listener: Linux's has sent its SYN and stands in SYN_SENT, where
 /// poll says nothing and a connect that may not wait hears EALREADY (#332). Its value: how many calls sleep there (`sleepers`).
 const WAITING: i32 = 9;
+/// A netlink socket whose opener had no right to change its network. What decides that never changes: who he was then, and whose the
+/// network is. Machines stored by earlier versions lack it: there only the sender's rights count for it, as before.
+pub(crate) const UNENTITLED: i32 = 10;
 /// See `stream_out`.
 enum Out {
     /// So many bytes are dealt with.
@@ -310,6 +313,9 @@ impl Sock {
             _ if self.listening => false,
             Peer::None => true,
             _ if self.family == UNIX => false,
+            // The end of both directions parts them (`part`). Until then it is a connection, also where `shutdown` ended both before it
+            // was made: the partner has yet to hear of ours.
+            Peer::Sock(_) => false,
             _ => self.opt(PRIVATE, RESET).is_some() || self.eof && self.wr_shut,
         }
     }
@@ -380,7 +386,7 @@ impl Machine {
     /// `refused`: it waited to be accepted, in vain.
     fn end_sock(&mut self, id: u32, todo: &mut Vec<u32>, refused: bool) {
         if let Some(s) = self.socks.remove(id) {
-            let (over, sought) = (s.closed(), s.opt(PRIVATE, SOUGHT).is_some());
+            let sought = s.opt(PRIVATE, SOUGHT).is_some();
             let linger = (s.opt(1, 13).is_some_and(|v| v != 0), s.opt(1, LINGER_TIME));
             todo.extend(s.anc.into_iter().flat_map(|a| a.1));
             // An empty packet alone does not count, as on Linux.
@@ -406,8 +412,6 @@ impl Machine {
                 self.fs.decref(s.bound_ino);
             }
             match s.peer {
-                // Both directions ended before: the other side knows all there is to know.
-                Peer::Sock(_) if over => {}
                 Peer::Sock(p) if s.family == UNIX && s.ty != DGRAM => {
                     if let Some(q) = self.socks.get_mut(p) {
                         (q.peer, q.eof, q.wr_shut) = (Peer::Gone, true, true);
@@ -503,6 +507,22 @@ impl Machine {
         }
         self.wake(Chan::SockR(id));
         self.wake(Chan::SockW(id));
+    }
+    /// Of a stored machine: a version before could leave the end of a TCP connection the number of a partner that was gone, which another
+    /// socket may have by now. Its partner has closed.
+    pub(crate) fn part_lost(&mut self) {
+        let lost = |id: u32, s: &Sock| matches!(s.peer, Peer::Sock(p) if self.socks.get(p).is_none_or(|q| q.peer != Peer::Sock(id)));
+        let of = self.socks.iter().filter(|&(id, s)| s.family != UNIX && s.ty == STREAM && lost(id, s)).map(|s| s.0);
+        for id in of.collect::<Vec<_>>() {
+            if let Some(s) = self.socks.get_mut(id) {
+                (s.peer, s.eof) = (Peer::Gone, true);
+                if s.wr_shut {
+                    s.rd_shut = true;
+                    s.leave_port();
+                }
+            }
+            self.stir(id);
+        }
     }
     /// Both directions of a TCP connection have ended: neither side knows the other any more.
     fn part(&mut self, a: u32, b: u32) {
@@ -648,6 +668,9 @@ impl K<'_> {
         let c = self.my_cred();
         let mut s = Sock::new(f, t, c, net);
         s.serial = self.m.syscalls * 2;
+        if f == NETLINK && !self.may_change_net(net) {
+            s.opts.push((PRIVATE, UNENTITLED, 1));
+        }
         let s = self.m.socks.insert(s);
         self.new_obj(FileKind::Sock(s), O_RDWR | ty & O_NONBLOCK, ty & O_CLOEXEC != 0)
     }
@@ -1316,7 +1339,7 @@ impl K<'_> {
         let s = self.s(id)?;
         let out = if !unix && if stream { s.closed() } else { s.remote == Addr::None } { Err(Errno::ENOTCONN) } else { Ok(0) };
         let s = self.s_mut(id)?;
-        let first = wr && !s.wr_shut;
+        let ended = s.wr_shut;
         s.rd_shut |= rd;
         s.wr_shut |= wr;
         if s.listening {
@@ -1327,6 +1350,12 @@ impl K<'_> {
         } else {
             self.m.stir(id);
         }
+        // Does the other side hear of it now? What a TCP socket ended before it had a connection, its partner doesn't know yet.
+        let first = wr
+            && match peer {
+                Peer::Sock(p) if !unix => self.s(p).is_ok_and(|q| !q.eof),
+                _ => !ended,
+            };
         match peer {
             Peer::Sock(p) if stream && (first || unix) => {
                 if let Some(q) = self.m.socks.get_mut(p) {
@@ -1335,7 +1364,7 @@ impl K<'_> {
                     q.wr_shut |= rd && unix;
                     self.m.stir(p);
                 }
-                if !unix && self.s(id)?.closed() {
+                if !unix && self.s(id)?.eof {
                     self.m.part(id, p);
                 }
             }
@@ -1704,7 +1733,7 @@ impl K<'_> {
     fn sock_send_inner(&mut self, id: u32, iov: &Iov, flags: u64, to: Option<Raw>, ctl: &Ctl) -> Res {
         let files = &ctl.files;
         if self.s(id)?.family == NETLINK {
-            return self.nl_send(id, iov);
+            return self.nl_send(id, iov, to.is_some());
         }
         // Urgent data would arrive as ordinary data.
         if flags & 1 != 0 && self.s(id)?.ty != STREAM {
@@ -1894,7 +1923,7 @@ impl K<'_> {
             return Ok(None);
         }
         if fam == NETLINK {
-            return self.nl_to(va, len).map(|_| None);
+            return self.nl_to(va, len).map(Some);
         }
         self.get_raw(va, len).map(Some)
     }
@@ -1920,7 +1949,7 @@ impl K<'_> {
         let h = self.msghdr(msg)?;
         // Longer names are cut here, unlike in sendto.
         let to = if h[1] as u32 != 0 { self.send_to(id, h[0], (h[1] as u32).min(128) as u64)? } else { None };
-        if to.is_some() {
+        if to.is_some() && self.s(id)?.family != NETLINK {
             self.cpu.icount += self.m.socks.len() as u64 / 2;
         }
         let iov = self.iov(h[2], h[3] as u32 as u64)?;

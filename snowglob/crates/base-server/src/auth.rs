@@ -35,7 +35,8 @@ fn read_key_file(p: &Path) -> std::io::Result<(Mark, Vec<u8>)> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p)?;
     let m = f.metadata()?;
-    if !m.is_file() {
+    // The control of a test (PK_ANYKIND=1): what is opened as a key file counts as one, whatever it is.
+    if !m.is_file() && snowglob_flake::switch("PK_ANYKIND").is_err() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "key file is not a plain file"));
     }
     let mark = mark_of(&m).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "key file has no mark"))?;
@@ -257,6 +258,42 @@ mod tests {
         k2.active.store(false, Relaxed);
         assert!(b.lookup(&s).is_none());
         std::fs::remove_dir_all(d).unwrap();
+    }
+    /// What is no plain file in the place of the key file is refused at once, by the server and by `snowglob keys`, which may be the
+    /// operator's: a pipe that nobody writes to would hold both up for ever. The control (PK_ANYKIND=1): read without a look at what it is.
+    #[test]
+    fn a_key_file_that_is_no_plain_file_is_refused_at_once() {
+        let d = std::env::temp_dir().join(format!("snowglob-auth-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for kind in ["a pipe", "a directory", "a socket"] {
+            let p = d.join(kind);
+            match kind {
+                "a pipe" => assert!(std::process::Command::new("mkfifo").arg(&p).status().unwrap().success()),
+                "a directory" => std::fs::create_dir(&p).unwrap(),
+                _ => drop(std::os::unix::net::UnixListener::bind(&p).unwrap()),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(read_key_file(&p).map(|_| ())));
+            let got = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{kind} is waited for"));
+            assert!(got.is_err(), "{kind} was read as if it were a key file");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_pipe_taken_for_a_key_file_is_noticed() {
+        let run = |fault: bool| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            if fault {
+                c.env("PK_ANYKIND", "1");
+            }
+            let o = c.args(["--exact", "auth::tests::a_key_file_that_is_no_plain_file_is_refused_at_once"]).output().unwrap();
+            let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+            (o.status.success() && text.contains("1 passed"), text.contains("a pipe was read as if it were a key file"))
+        };
+        assert_eq!(run(false), (true, false), "without the fault");
+        assert_eq!(run(true), (false, true), "with it");
     }
     /// A key that `snowglob keys revoke` ended while the server runs stays ended when the server writes its counters next, also before
     /// it has noticed the change (second outside review, S5). The control: the server's memory written as it is, without the file

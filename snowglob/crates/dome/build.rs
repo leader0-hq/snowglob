@@ -15,6 +15,6 @@ fn main() {
         }
         assert!(c.status().unwrap().success(), "cannot build the stub ({name})");
     };
-    const BUILDS: [(&str, &str); 6] = include!("stub/builds.rs");
+    const BUILDS: &[(&str, &str)] = &include!("stub/builds.rs");
     BUILDS.iter().for_each(|(name, flags)| build(name, flags));
 }

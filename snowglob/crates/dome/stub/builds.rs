@@ -6,6 +6,8 @@
     ("stub_probe.elf", "-DSNOWGLOB_PROBE"),
     ("stub_probe_nowall.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_NOWALL"),
     ("stub_probe_fence.elf", "-DSNOWGLOB_PROBE -DSNOWGLOB_FENCED"),
+    // The program that runs, without the look at who its parent is, for the control of `the_parent_never_goes_on_as_one_of_its_children`.
+    ("stub_any_parent.elf", "-DSNOWGLOB_ANY_PARENT"),
     ("stub_memset_probe.elf", "-DSNOWGLOB_MEMSET_PROBE"),
     ("stub_memset_probe_control.elf", "-DSNOWGLOB_MEMSET_PROBE -DSNOWGLOB_MEMSET_CONTROL"),
 ]

@@ -198,7 +198,9 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
-        mm::tests::the_control_of_writing_ahead || rc=1
+        mm::tests::the_control_of_writing_ahead native::starts::a_descriptor_taken_for_a_listener_is_noticed \
+        native::starts::a_place_given_back_before_its_process_is_gone_is_noticed native::starts::a_number_that_is_believed_is_noticed \
+        native::starts::changes_made_in_part_that_count_as_made_are_noticed || rc=1
     # Not controls, but only builds with the feature have them.
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
@@ -224,13 +226,13 @@ controls() {
         wal::tests::a_key_over_its_share_of_a_small_buffer_is_noticed wal::tests::a_record_over_the_limit_is_noticed wal::tests::control_a_log_with_bytes_and_no_number_is_noticed || rc=1
     ! has base-edge || cargo test "${how[@]}" -p snowglob-base-edge --features hostile --lib "${r[@]}" --exact \
         front::tests::lookups_not_counted_for_their_address_are_noticed http::tests::sign_ins_in_any_place_are_noticed \
-        front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
+        front::tests::a_pipe_taken_for_a_key_file_is_noticed front::tests::a_key_counted_for_another_tenant_is_noticed || rc=1
     ! has mold || cargo test "${how[@]}" -p snowglob-mold --features hostile --lib "${r[@]}" --exact \
         config::tests::without_merging_the_ranges_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test broker "${r[@]}" --exact \
         with_the_room_uncounted_a_worker_past_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test ca "${r[@]}" --exact \
-        with_the_pair_written_in_place_a_stop_between_is_noticed || rc=1
+        with_the_pair_written_in_place_a_stop_between_is_noticed with_a_pipe_opened_to_wait_it_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test operator "${r[@]}" --exact \
         a_file_replaced_after_its_check_is_not_what_is_read with_the_file_read_again_by_its_path_a_replaced_file_is_noticed || rc=1
     ! has net || cargo test "${how[@]}" -p snowglob-net --features hostile --test secrets "${r[@]}" --exact \
@@ -251,7 +253,7 @@ controls() {
         review3_rights_left_to_waiting_processes_at_a_copy_are_noticed \
         a_store_that_waits_for_its_turn_loses_nothing_answered a_save_that_fails_at_the_stop_costs_nobody_else \
         log::without_the_door_many_crashes_fill_the_log without_the_check_a_key_makes_keys without_turns_busy_guests_are_noticed with_machines_on_the_connections_thread_a_stuck_one_is_noticed \
-        without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports disk::a_session_that_fails_to_open_keeps_what_completes_its_file believing_the_name_in_a_cookie_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
+        without_the_record_a_crashed_session_is_noticed disk::without_the_deletion_a_fork_leaves_its_ports disk::a_session_that_fails_to_open_keeps_what_completes_its_file believing_the_name_in_a_cookie_is_noticed a_cookie_that_is_over_and_handed_on_is_noticed demo_keys_without_their_limits_are_noticed reading_a_request_two_ways_is_noticed a_front_that_does_not_wait_for_a_sign_in_is_noticed \
         disk::each::a_loss_on_a_nearly_full_disk_is_found disk::each::a_failed_checkpoint_taken_for_stored_is_noticed disk::each::a_failed_checkpoint_that_is_not_marked_is_noticed a_log_that_loses_its_number_is_noticed a_console_that_says_too_much_is_noticed \
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
@@ -265,7 +267,7 @@ controls() {
         front::tests::the_control_gives_a_new_tenant_the_whole_task_limit \
         api::tests::a_template_that_is_gone_after_a_build_is_not_indexed \
         session::tests::coming_counters_never_wrap_during_concurrent_updates \
-        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed || rc=1
+        serve::tests::a_server_that_may_write_beside_its_socket_is_noticed auth::tests::a_pipe_taken_for_a_key_file_is_noticed || rc=1
     local real=crates/base-server/tests/real.rs tests
     mapfile -t tests < <(grep -A1 '^#\[ignore = "needs the feature hostile and SNOWGLOB_REAL_DATA' $real | sed -n 's/^fn \([a-z0-9_]*\)(.*/\1/p')
     [ ${#tests[@]} -gt 0 ] || { echo "error: no test in $real needs the feature hostile"; rc=1; }
@@ -336,6 +338,7 @@ memory() { # one customer against the memory of all, in a control group as the h
 cheats() { python3 -I verify/cheats.py && python3 -I verify/cheats.py --plant; }
 heart() { python3 -I verify/heart.py; }
 model() { python3 -I verify/pages/run.py; }
+walmodel() { python3 -I verify/wal/run.py; }
 heart_planted() { python3 -I verify/heart.py --plant; }
 perf() {
     local g=${SNOWGLOB_PERF_GATE:-scripts/perf-gate.sh}
@@ -387,13 +390,14 @@ else
     step ordering 1 '' ordering
     step heart-planted 1 heart heart_planted
     step model 2 clippy model
+    step walmodel 2 model walmodel
     step restricted "$cores" fuzz restricted
     step trouble 1 restricted trouble
     step outside 1 trouble outside
     step disk 1 outside disk
     step memory "$cores" disk memory
     step install "$cores" memory install
-    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,advisories,ordering,install perf
+    step perf "$cores" fmt,shell,links,licences,cheats,heart,heart-planted,model,walmodel,advisories,ordering,install perf
     # Last, with every core: one of its tests reads the CPU time of threads that spin, and finds nothing beside other work.
     step sanitizers "$cores" miri,perf sanitizers
 fi

@@ -9,7 +9,7 @@ environment in another way has to be in the list SETTINGS below, with its reason
 name from this check. --plant is the control: each way of asking, put into a copy, must be found. --program looks into a program that was
 built: no name that the door is asked for may be in it.
 """
-import glob, os, re, sys
+import glob, os, re, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Not the product: tools for tests and measurements, never delivered. They have switches of their own.
@@ -47,10 +47,15 @@ FREE = {
     ("crates/flurry/src/slots_native.rs", "snowglob_flake::switch(name).is_ok()"): "`fault`, whose callers are looked at",
     ("crates/storage/src/shared.rs", 'cfg!(feature = "hostile") && *on.get_or_init(|| snowglob_flake::switch(name).is_ok())'): "`fault`, the same",
     ("crates/flurry/src/smp.rs", "let v = |n: &str, d: u64| snowglob_flake::switch(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);"): "`v`, the same",
+    ("crates/noise.rs", "std::env::var(name).ok().map(|v| v.parse().unwrap_or_else(|_| panic!(\"{name} is no number\")))"): "how much noise a test makes: every crate compiles it in for tests only (`OUTSIDE`)",
     # Two names are in the same line.
     ("crates/net/src/process.rs", CERTS): "the certificates",
     ("crates/base-server/src/outbound.rs", CERTS): "the certificates",
 }
+
+
+# A crate compiles in a file that lies beside the crates. Those files are for tests, so a program may not have them.
+OUTSIDE = re.compile(r'#\[path = "(?:\.\./)+(\w+\.rs)"\]')
 
 
 def code(text):
@@ -72,7 +77,8 @@ def shipped(text):
 
 
 def sources(root):
-    for f in sorted(glob.glob(os.path.join(root, "crates/*/src/**/*.rs"), recursive=True)):
+    """The product's sources: those of the crates, and the files beside them, which crates compile in by `#[path]`."""
+    for f in sorted(glob.glob(os.path.join(root, "crates/*/src/**/*.rs"), recursive=True) + glob.glob(os.path.join(root, "crates/*.rs"))):
         f = os.path.relpath(f, root)
         if f.split("/")[1] not in TOOLS:
             yield f, open(os.path.join(root, f)).read()
@@ -91,6 +97,10 @@ def wrong(files):
             l = text.split("\n")[line(m.start()) - 1].strip()
             if (f, l) not in FREE:
                 bad.append((f, line(m.start()), f"reads the environment by a name that this check can't see: {l}"))
+        for m in OUTSIDE.finditer(text):
+            l = text.split("\n")
+            if l[line(m.start()) - 2].strip() != "#[cfg(test)]":
+                bad.append((f, line(m.start()), f"{m[1]} is for tests, and a program would have it: put #[cfg(test)] in the line above"))
         for m in READS.finditer(text):
             if m[1] not in SETTINGS:
                 bad.append((f, line(m.start()), f"{m[1]} is read from the environment: through snowglob_flake::switch if it is for tests, else name it in SETTINGS"))
@@ -129,8 +139,20 @@ elif "--plant" in sys.argv:
         'fn a(n: &str) -> bool { std::env::var(n).is_ok() }',
         'fn a() -> bool { std::env::vars().any(|v| v.0.starts_with("PK")) }',
         "fn a() -> bool { unsafe { !libc::getenv(N.as_ptr()).is_null() } }",
+        '#[path = "../../noise.rs"]\nmod planted;',
     ]
     clean = wrong(sources(ROOT))
+    # In a copy of the sources, so that the search for the files is tried and not only the patterns: a file beside the crates,
+    # which several of them compile in (`#[path = "../../noise.rs"]`), and one of a crate.
+    for f in ("crates/noise.rs", "crates/planted.rs", "crates/flake/src/arena.rs"):
+        with tempfile.TemporaryDirectory() as d:
+            for g, text in sources(ROOT):
+                os.makedirs(os.path.dirname(os.path.join(d, g)), exist_ok=True)
+                open(os.path.join(d, g), "w").write(text)
+            old = open(os.path.join(ROOT, f)).read() if os.path.exists(os.path.join(ROOT, f)) else ""
+            open(os.path.join(d, f), "w").write(old + "\n" + ways[2] + "\n")
+            if f not in {b[0] for b in wrong(sources(d)) if b not in clean}:
+                sys.exit(f"the control: not found in {f}, which was changed on disk: {ways[2]}")
     for w in ways:
         for f, text in sources(ROOT):
             if f in ("crates/flake/src/arena.rs", "crates/base-server/src/main.rs") and len(wrong([(f, text + "\n" + w + "\n")])) <= len([b for b in clean if b[0] == f]):

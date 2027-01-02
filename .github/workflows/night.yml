@@ -69,6 +69,11 @@ jobs:
           rc=0; python3 -I verify/pages/run.py || rc=$?
           [ $rc = 77 ] && { echo "pages/run.py: FAILED: TLC is missing, though tools.sh installed it"; exit 1; }
           exit $rc
+      - name: TLC (the model of the log)
+        run: |
+          rc=0; python3 -I verify/wal/run.py || rc=$?
+          [ $rc = 77 ] && { echo "wal/run.py: FAILED: TLC is missing, though tools.sh installed it"; exit 1; }
+          exit $rc
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/snowglob-verify
