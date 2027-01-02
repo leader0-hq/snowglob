@@ -532,8 +532,8 @@ mod tests {
             std::fs::write(d.join("comparison.json"), format!("{{\"method\":\"{method}\",\"rows\":[{rows}]}}")).unwrap();
         };
         let ask = |a: &Api| {
-            let j = a.comparison().unwrap().expect("the file is there");
-            j.get("method").to_string()
+            let j = a.comparison().unwrap();
+            j.as_ref().as_ref().expect("the file is there").get("method").to_string()
         };
         write("old");
         let one = (0..3).map(|_| (Instant::now(), ask(&a)).0.elapsed()).min().unwrap();

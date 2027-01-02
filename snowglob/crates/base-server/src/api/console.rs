@@ -97,7 +97,7 @@ impl Api {
                 // Anybody may ask, without a key: the name of the host is not for them, also not from a comparison that an older
                 // version of `snowglob bench --save` wrote with it.
                 let none = obj! {"measured_at" => J::Null, "host" => J::Null, "method" => J::Null, "rows" => Vec::<J>::new()};
-                let mut j = j.unwrap_or(none);
+                let mut j = Arc::unwrap_or_clone(j).unwrap_or(none);
                 // The control of a test (PK_CONSOLE=host): a saved comparison is served as it is, as before.
                 let kept = snowglob_flake::switch("PK_CONSOLE").is_ok_and(|v| v == "host");
                 if let (J::Obj(o), false) = (&mut j, kept) {
@@ -186,7 +186,7 @@ impl Api {
     }
     /// What `snowglob bench --save` left, if it did. Anybody may ask, without a key, and the clerk does the file work of everybody:
     /// so however many ask, it has one reading to do for them at a time. That one is for all who asked before it began.
-    pub(super) fn comparison(&self) -> Result<Option<J>, Fail> {
+    pub(super) fn comparison(&self) -> Result<Arc<Option<J>>, Fail> {
         let (tx, rx) = mpsc::channel();
         let first = {
             let mut g = lock(&self.comparison_for);
@@ -203,8 +203,7 @@ impl Api {
                 who.iter().for_each(|t| _ = t.send(j.clone()));
             });
         }
-        let j = rx.recv_timeout(Duration::from_secs(60)).map_err(|_| (503, "the clerk did not answer".to_string()))?;
-        Ok(Arc::try_unwrap(j).unwrap_or_else(|j| (*j).clone()))
+        rx.recv_timeout(Duration::from_secs(60)).map_err(|_| (503, "the clerk did not answer".to_string()))
     }
     /// Where a request comes from (`auth::source`).
     pub(super) fn source(&self, r: &Request, from: u64) -> u64 {
