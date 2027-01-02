@@ -1,8 +1,0 @@
-[package]
-name = "fuzz-edge"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-snowglob-base-edge = { path = "../../crates/base-edge" }

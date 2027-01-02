@@ -33,6 +33,8 @@ pub mod tar;
 mod unpack;
 mod wire;
 
+#[doc(hidden)]
+pub use config::fuzz_config;
 pub use config::{read_file, resolve_user, ImageConfig, User};
 pub use error::{Error, Result};
 pub use http::{is_public, operator_roots, NetPolicy};

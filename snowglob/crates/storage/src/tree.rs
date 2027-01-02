@@ -144,12 +144,11 @@ fn later_batch(f: &File, nonce: u64, pos: u64, size: u64) -> io::Result<Option<u
         let n = PART.min(end - at) as usize;
         f.read_exact_at(&mut b[..n], at)?;
         for i in (0..n.saturating_sub(31)).step_by(PG) {
-            let (here, mut r) = (at + i as u64, Rd(&b[i..i + 32]));
-            let (n, p, len, crc) = (r.u()?, r.u()?, r.u()?, r.u()?);
-            if n == nonce && p == here && here > pos && len <= size - here - 32 {
-                let mut body = vec![0; len as usize];
+            let here = at + i as u64;
+            if let Some(h) = batch_head(&b[i..], here, size - here - 32).filter(|h| h.nonce == nonce && here > pos) {
+                let mut body = vec![0; h.len as usize];
                 f.read_exact_at(&mut body, here + 32)?;
-                if crc32c(crc32c(0, &b[i..i + 24]), &body) as u64 == crc {
+                if h.fits(&body) {
                     return Ok(Some(here));
                 }
             }
@@ -159,6 +158,27 @@ fn later_batch(f: &File, nonce: u64, pos: u64, size: u64) -> io::Result<Option<u
     Ok(None)
 }
 
+/// What stands before the records of a batch.
+struct BatchHead {
+    nonce: u64,
+    /// Bytes of records.
+    len: u64,
+    /// The checksum of the rest of the head and of the records, and that of the former alone.
+    crc: u64,
+    own: u32,
+}
+/// The head at the start of `b`, which was read at `pos` with `room` bytes of the log after the head. `None` if it is of another place or
+/// names more than there is.
+fn batch_head(b: &[u8], pos: u64, room: u64) -> Option<BatchHead> {
+    let mut r = Rd(b.get(..32)?);
+    let (nonce, p, len, crc) = (r.u().ok()?, r.u().ok()?, r.u().ok()?, r.u().ok()?);
+    (p == pos && len <= room).then(|| BatchHead { nonce, len, crc, own: crc32c(0, &b[..24]) })
+}
+impl BatchHead {
+    fn fits(&self, recs: &[u8]) -> bool {
+        crc32c(self.own, recs) as u64 == self.crc
+    }
+}
 struct Batch {
     nonce: u64,
     recs: Vec<u8>,
@@ -171,15 +191,10 @@ fn batch_at(f: &File, pos: u64, size: u64) -> io::Result<Option<Batch>> {
         return Ok(None);
     }
     f.read_exact_at(&mut h, pos)?;
-    let mut r = Rd(&h);
-    let (nonce, p, len, crc) = (r.u()?, r.u()?, r.u()?, r.u()?);
-    if p != pos || len > size - pos - 32 {
-        return Ok(None);
-    }
-    let mut recs = vec![0; len as usize];
+    let Some(h) = batch_head(&h, pos, size - pos - 32) else { return Ok(None) };
+    let mut recs = vec![0; h.len as usize];
     f.read_exact_at(&mut recs, pos + 32)?;
-    let fits = crc32c(crc32c(0, &h[..24]), &recs) as u64 == crc;
-    Ok(fits.then(|| Batch { nonce, recs, next: (pos + 32 + len).next_multiple_of(PG as u64) }))
+    Ok(h.fits(&recs).then(|| Batch { nonce: h.nonce, recs, next: (pos + 32 + h.len).next_multiple_of(PG as u64) }))
 }
 /// The one of log `nonce`. That there is none is believed only if the disk says it twice: whoever takes the end of the log for nearer than it
 /// is writes over what was acknowledged.
@@ -457,6 +472,47 @@ impl Rd<'_> {
         Ok(u64::from_le_bytes(self.n()?))
     }
 }
+/// A record of a batch. `a` and `c` are its two numbers; only a STATE has a body.
+struct Rec<'a> {
+    kind: u8,
+    a: u64,
+    c: u64,
+    body: &'a [u8],
+}
+/// The record at the start of `b`, which goes on after it.
+fn record<'a>(b: &mut &'a [u8]) -> io::Result<Rec<'a>> {
+    let n = u32::from_le_bytes(Rd(b).n()?) as usize;
+    let (rec, rest) = b.split_at_checked(n).filter(|_| n >= 21).ok_or_else(|| bad("the length of a record"))?;
+    *b = rest;
+    let mut r = Rd(&rec[5..]);
+    Ok(Rec { kind: rec[4], a: r.u()?, c: r.u()?, body: r.0 })
+}
+/// The body of a STATE: how many pages it lists, its metadata, and the list.
+fn state_body(body: &[u8]) -> io::Result<(u64, &[u8], Rd<'_>)> {
+    let mut r = Rd(body);
+    let (np, ml) = (r.u()?, r.u()? as usize);
+    let (meta, list) = r.0.split_at_checked(ml).ok_or_else(|| bad("the length of metadata"))?;
+    Ok((np, meta, Rd(list)))
+}
+/// Where the contents of a listed page are.
+#[derive(Debug, PartialEq)]
+enum Spot {
+    /// The state has no such page any more.
+    Gone,
+    Zero,
+    Block(u64),
+}
+/// The next page of a STATE's list, in a store of so many blocks: its number, where it is, and the checksum of its contents.
+fn listed(r: &mut Rd, blocks: u64) -> io::Result<(u64, Spot, u32)> {
+    let (k, no, crc) = (r.u()?, r.u()?, u32::from_le_bytes(r.n()?));
+    let spot = match no {
+        GONE => Spot::Gone,
+        ZERO => Spot::Zero,
+        _ if no >= blocks => return Err(bad("a block outside of the file")),
+        _ => Spot::Block(no),
+    };
+    Ok((k, spot, crc))
+}
 /// The bytes a state record takes: length, kind, id, parent, page count, meta length, meta, and 20 bytes per page.
 fn state_rec_len(meta_len: usize, pages: usize) -> usize {
     4 + 1 + 8 + 8 + 8 + 8 + meta_len + pages * 20
@@ -579,10 +635,57 @@ fn end_note(n: &Note) -> [u8; 36] {
 fn read_end(dir: &Path) -> Option<Note> {
     let mut b = [0; 36];
     File::open(dir.join("END")).ok()?.read_exact_at(&mut b, 0).ok()?;
-    let mut r = Rd(&b);
+    said_at_end(&b)
+}
+/// What these bytes of END say, if their checksum fits.
+fn said_at_end(b: &[u8; 36]) -> Option<Note> {
+    let mut r = Rd(b);
     let mut u = || r.u().ok();
     let n = Note { seq: 0, gen: u()?, nonce: u()?, at: u()?, mark: u()? };
-    (b == end_note(&n)).then_some(n)
+    (*b == end_note(&n)).then_some(n)
+}
+
+/// For the fuzz target `storage_tree` in `fuzz/`: the functions that a start reads the store's records with, each on plain bytes. No
+/// caller in the product.
+#[doc(hidden)]
+pub mod fuzz {
+    use super::*;
+
+    /// A place in SUPER: whether it counts.
+    pub fn super_place(b: &[u8]) -> bool {
+        read_super(b).is_some()
+    }
+    /// END: whether it counts.
+    pub fn end(b: &[u8]) -> bool {
+        b.first_chunk().is_some_and(|b| said_at_end(b).is_some())
+    }
+    /// The records of the batch at the start of `b`, if its head and its checksum fit.
+    pub fn batch(b: &[u8], pos: u64) -> Option<&[u8]> {
+        let recs = b.get(32..)?;
+        let h = batch_head(b, pos, recs.len() as u64)?;
+        let recs = &recs[..h.len as usize];
+        h.fits(recs).then_some(recs)
+    }
+    /// A batch around these records, as the store writes it.
+    pub fn batch_of(recs: &[u8], pos: u64) -> Vec<u8> {
+        super::batch(7, pos, recs).to_vec()
+    }
+    /// Every record of a batch, in a store of so many blocks. How many there are, and how many pages they list.
+    pub fn records(mut b: &[u8], blocks: u64) -> io::Result<(usize, usize)> {
+        let (mut all, mut pages) = (0, 0);
+        while !b.is_empty() {
+            let r = record(&mut b)?;
+            all += 1;
+            if r.kind == STATE {
+                let (np, _, mut list) = state_body(r.body)?;
+                for _ in 0..np {
+                    listed(&mut list, blocks)?;
+                    pages += 1;
+                }
+            }
+        }
+        Ok((all, pages))
+    }
 }
 /// What SUPER says about the log is written again by a thread of its own, so that no commit waits for it.
 #[derive(Default)]
@@ -1053,35 +1156,28 @@ impl Tree {
         while let Some(batch) = batch_of(&rd, pos, log_size, nonce)? {
             let mut b = &batch.recs[..];
             while !b.is_empty() {
-                let n = u32::from_le_bytes(Rd(b).n()?) as usize;
-                let (rec, rest) = b.split_at_checked(n).filter(|_| n >= 21).ok_or_else(|| bad("the length of a record"))?;
-                b = rest;
-                let mut r = Rd(&rec[5..]);
-                let (a, c) = (r.u()?, r.u()?);
+                let Rec { kind, a, c, body } = record(&mut b)?;
                 count += 1;
                 if count > end {
                     // Numbers of states that were cut off are not used again.
-                    next = next.max(if rec[4] == STATE { after(a)? } else { 0 });
+                    next = next.max(if kind == STATE { after(a)? } else { 0 });
                     continue;
                 }
-                match rec[4] {
+                match kind {
                     STATE => {
-                        let (id, np, ml) = (a, r.u()?, r.u()? as usize);
-                        let (meta, list) = r.0.split_at_checked(ml).ok_or_else(|| bad("the length of metadata"))?;
-                        r.0 = list;
+                        let (id, (np, meta, mut list)) = (a, state_body(body)?);
                         let parent = if c == 0 { None } else { Some(states.get(&c).ok_or_else(|| bad("an unknown state"))?) };
                         let mut pages = parent.map_or_else(OrdMap::new, |p| p.pages.clone());
                         let mut new = vec![];
                         for _ in 0..np {
-                            let (k, no, crc) = (r.u()?, r.u()?, u32::from_le_bytes(r.n()?));
-                            let block = match no {
-                                GONE => {
+                            let (k, spot, crc) = listed(&mut list, blocks)?;
+                            let block = match spot {
+                                Spot::Gone => {
                                     pages.remove(&k);
                                     continue;
                                 }
-                                ZERO => None,
-                                _ if no >= blocks => return Err(bad("a block outside of the file")),
-                                _ => {
+                                Spot::Zero => None,
+                                Spot::Block(no) => {
                                     new.push(no);
                                     let make = || {
                                         space.lock().set(no);
@@ -1927,5 +2023,84 @@ mod record_limit_tests {
         assert!(state_rec_len(u32::MAX as usize - OVERHEAD + 1, 0) > u32::MAX as usize);
         // An empty record is far below the limit.
         assert!(state_rec_len(0, 0) < u32::MAX as usize);
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    fn refused<T>(r: io::Result<T>, why: &str) {
+        let e = r.err().unwrap_or_else(|| panic!("taken: {why}"));
+        assert!(e.kind() == io::ErrorKind::InvalidData && e.to_string().contains(why), "{e}, not {why}");
+    }
+
+    /// What a start reads the log with gives back what the store wrote, and refuses each length and number that the bytes deny: a wrong one
+    /// taken would be another state than the one acknowledged, without a word.
+    #[test]
+    fn records_come_back_and_lengths_that_lie_are_refused() {
+        let pages = [(5, 8, 0xABCD), (6, ZERO, 0), (7, GONE, 1)];
+        let (mut b, mut state) = (vec![], vec![]);
+        state_rec(&mut state, 3, 2, b"meta", pages.into_iter()).unwrap();
+        b.extend_from_slice(&state);
+        small_rec(&mut b, HEAD, 11, 3);
+
+        let mut at = &b[..];
+        let r = record(&mut at).unwrap();
+        assert_eq!((r.kind, r.a, r.c), (STATE, 3, 2));
+        let (np, meta, mut list) = state_body(r.body).unwrap();
+        assert_eq!((np, meta), (3, &b"meta"[..]));
+        let got: Vec<_> = (0..np).map(|_| listed(&mut list, 9).unwrap()).collect();
+        assert_eq!(got, [(5, Spot::Block(8), 0xABCD), (6, Spot::Zero, 0), (7, Spot::Gone, 1)]);
+        refused(listed(&mut list, 9), "too short");
+        let r = record(&mut at).unwrap();
+        assert_eq!((r.kind, r.a, r.c, r.body.len(), at.len()), (HEAD, 11, 3, 0, 0));
+        // The first block that isn't in the file.
+        refused(listed(&mut Rd(&state[45 + 4..]), 8), "a block outside of the file");
+
+        // A record cut short anywhere, one that names one byte more than there is, and one too short for its two numbers.
+        for n in 0..state.len() {
+            refused(record(&mut &state[..n]), if n < 4 { "too short" } else { "the length of a record" });
+        }
+        for n in [0u32, 20, state.len() as u32 + 1, u32::MAX] {
+            let mut s = state.clone();
+            s[..4].copy_from_slice(&n.to_le_bytes());
+            refused(record(&mut &s[..]), "the length of a record");
+        }
+        // Metadata up to the last byte of the record, and beyond it.
+        let body = &state[21..];
+        for (n, fits) in [(body.len() - 16, true), (body.len() - 15, false), (usize::MAX, false)] {
+            let mut s = body.to_vec();
+            s[8..16].copy_from_slice(&(n as u64).to_le_bytes());
+            match fits {
+                true => assert_eq!(state_body(&s).unwrap().1.len(), n),
+                false => refused(state_body(&s).map(|_| ()), "the length of metadata"),
+            }
+        }
+    }
+
+    /// A batch counts only at its own place, with room for what it names, and with every bit as it was written; so does a note in END.
+    #[test]
+    fn a_batch_and_a_note_count_only_as_they_were_written() {
+        let recs = [7u8; 21];
+        let b = batch(9, 4096, &recs);
+        let h = batch_head(&b, 4096, 21).unwrap();
+        assert!((h.nonce, h.len) == (9, 21) && h.fits(&recs));
+        assert!(batch_head(&b, 8192, 21).is_none(), "of another place");
+        assert!(batch_head(&b, 4096, 20).is_none(), "longer than the log");
+        assert!(batch_head(&b[..31], 4096, 21).is_none(), "half a head");
+        for bit in 0..(32 + 21) * 8 {
+            let mut d = b[..32 + 21].to_vec();
+            d[bit / 8] ^= 1 << (bit % 8);
+            assert!(batch_head(&d, 4096, 21).is_none_or(|h| h.len != 21 || !h.fits(&d[32..])), "bit {bit}");
+        }
+        let n = Note { seq: 0, gen: 1, nonce: 2, at: 3, mark: 4 };
+        let e = end_note(&n);
+        assert_eq!(said_at_end(&e), Some(n));
+        for bit in 0..36 * 8 {
+            let mut d = e;
+            d[bit / 8] ^= 1 << (bit % 8);
+            assert_eq!(said_at_end(&d), None, "bit {bit}");
+        }
     }
 }

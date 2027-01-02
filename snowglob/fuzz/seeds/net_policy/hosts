@@ -1,0 +1,1 @@
+{"allow":[{"host":"pypi.org"},{"host":"*.example.com","ports":[443,8443],"plain":true},{"cidr":"192.0.2.0/24","ports":[443]}]}

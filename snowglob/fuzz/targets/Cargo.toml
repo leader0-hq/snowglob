@@ -1,0 +1,98 @@
+[package]
+name = "fuzz-targets"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+snowglob-base-edge = { path = "../../crates/base-edge" }
+snowglob-crystal = { path = "../../crates/crystal" }
+snowglob-flake = { path = "../../crates/flake" }
+snowglob-fs = { path = "../../crates/fs" }
+snowglob-mold = { path = "../../crates/mold" }
+snowglob-net = { path = "../../crates/net" }
+snowglob-seal = { path = "../../crates/seal" }
+snowglob-storage = { path = "../../crates/storage" }
+zeroize = "1"
+
+[[bin]]
+name = "edge_http"
+path = "fuzz_targets/edge_http.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "edge_json"
+path = "fuzz_targets/edge_json.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fs_codec"
+path = "fuzz_targets/fs_codec.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "crystal_elf"
+path = "fuzz_targets/crystal_elf.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mold_tar"
+path = "fuzz_targets/mold_tar.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mold_decompress"
+path = "fuzz_targets/mold_decompress.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mold_manifest"
+path = "fuzz_targets/mold_manifest.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "net_http"
+path = "fuzz_targets/net_http.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "net_proto"
+path = "fuzz_targets/net_proto.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "net_policy"
+path = "fuzz_targets/net_policy.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "seal_decode"
+path = "fuzz_targets/seal_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "storage_wal"
+path = "fuzz_targets/storage_wal.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "storage_tree"
+path = "fuzz_targets/storage_tree.rs"
+test = false
+doc = false

@@ -16,6 +16,8 @@ mod codec;
 mod creds;
 mod dispatch;
 mod exec;
+#[doc(hidden)]
+pub use exec::fuzz_elf;
 mod fasync;
 mod filter;
 mod ifaddr;
