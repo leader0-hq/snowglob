@@ -190,7 +190,8 @@ pub fn rings() -> bool {
 }
 /// A thread of a confined process that runs guest code.
 struct Lane {
-    guest: Door,
+    /// Whoever runs or waits for the thread holds it: one CPU, never two (`guest`).
+    door: Mutex<Door>,
     ctl: Pages,
     /// Where the confined process sees `ctl`.
     base: u64,
@@ -199,6 +200,19 @@ struct Lane {
 }
 pub use place::{CHECK_WIPE, UNWIPED, WIPED};
 impl Lane {
+    /// The thread, for the one CPU that uses this lane. It never waits for another: a second one would mix up the registers of two.
+    fn guest(&self) -> std::sync::MutexGuard<'_, Door> {
+        // PK_TWOONLANE=1, the control of a test: the second waits, and then goes on with what the first left.
+        static WAITS: OnceLock<bool> = OnceLock::new();
+        if *WAITS.get_or_init(|| snowglob_flake::switch("PK_TWOONLANE").is_ok()) {
+            return self.door.lock().unwrap_or_else(|e| e.into_inner());
+        }
+        match self.door.try_lock() {
+            Ok(d) => d,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => panic!("two CPUs on one lane"),
+        }
+    }
     fn word(&self, at: usize) -> u64 {
         self.ctl.word(at)
     }
@@ -277,7 +291,7 @@ pub fn fuzz_frame(seed: u64, rounds: u64) -> (u64, u64) {
     // A lane that reads/writes the guarded page. `base` is 0, so a forged word(16) is itself the `uc` offset.
     // The Door is never touched by frame/word/set; a dummy eventfd keeps the type honest.
     let fd = unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) };
-    let lane = Lane { guest: Door::new(fd, None), ctl, base: 0, bell: std::fs::File::open("/dev/null").expect("/dev/null").into() };
+    let lane = Lane { door: Door::new(fd, None).into(), ctl, base: 0, bell: std::fs::File::open("/dev/null").expect("/dev/null").into() };
     let fp_len = *FP.get().unwrap_or(&512) as usize;
     let mut s = seed | 1;
     let mut rnd = move || {
@@ -369,8 +383,7 @@ impl Stub {
         let Some(l) = self.lanes.get(lane) else {
             return;
         };
-        // SAFETY: `bell` never changes.
-        ring(unsafe { (*l.get()).bell.as_raw_fd() });
+        ring(l.bell.as_raw_fd());
         add(&STATS.kicks, 1);
     }
 }
@@ -392,10 +405,8 @@ pub struct Stop {
     cr2: u64,
 }
 impl Go {
-    #[allow(clippy::mut_from_ref)]
-    fn lane(&self) -> &mut Lane {
-        // SAFETY: lane `i` is used by CPU `i` only.
-        unsafe { &mut *self.stub.lanes[self.lane].get() }
+    fn lane(&self) -> &Lane {
+        &self.stub.lanes[self.lane]
     }
     pub(crate) fn kick(&self) {
         self.stub.kick(self.lane)
@@ -415,12 +426,11 @@ impl Go {
         // What the clock page counts from, in the page of lane 0. For one machine these never change while it runs, so
         // other lanes may read them now. The guest can overwrite them; nobody reads them here.
         let (t0, per) = scale();
-        // SAFETY: `ctl` never changes.
-        let page = unsafe { &(*self.stub.lanes[0].get()).ctl };
+        let page = &self.stub.lanes[0].ctl;
         // The table before the mode: a CPU whose bit is in it has its offset, and the mode says whether to take that off (`measure`).
         let (n, known, off) = table();
         for (o, v) in [(256, t0), (264, self.zero), (272, per)] {
-            page.set(o, v);
+            page.atomic(o).store(v, Relaxed);
         }
         // Lanes write this page without the machine's lock, and one may have read an older table than another that wrote already.
         // So what decides how the guest reads only grows: the mode (it does in `mode`, as `SKEWED` is never taken back), the bits
@@ -432,11 +442,11 @@ impl Go {
         if page.word(288) < n {
             // Only offsets of CPUs in this table: they never change once measured, while another CPU's may be newer on the page.
             for (c, o) in off.iter().enumerate().filter(|(c, _)| known[c / 64] >> (c % 64) & 1 != 0) {
-                page.set(1024 + 8 * c, o.load(Relaxed) as u64);
+                page.atomic(1024 + 8 * c).store(o.load(Relaxed) as u64, Relaxed);
             }
             // PK_SKEW: how far each CPU's counter is behind, as the guest sees it; 0 in the product.
             for c in 0..56 {
-                page.set(576 + 8 * c, lags(c));
+                page.atomic(576 + 8 * c).store(lags(c), Relaxed);
             }
             // Release: the mode and the offsets before the bits, also on a CPU that reorders stores; a bit seen without its offset,
             // or with the mode before, would move the clock by that offset. Pairs with the guest's loads in that order.
@@ -474,7 +484,10 @@ impl Go {
         }
         #[cfg(feature = "hostile")]
         snowglob_flake::book::enter(self.stub.pid, self.stub.home.get().map_or(0, |h| h.as_ptr() as usize));
-        let ok = l.guest.resume().then(|| l.guest.wait().is_some());
+        let ok = {
+            let mut guest = l.guest();
+            guest.resume().then(|| guest.wait().is_some())
+        };
         #[cfg(feature = "hostile")]
         snowglob_flake::book::leave(self.stub.pid);
         w.over();
@@ -583,8 +596,7 @@ pub fn fp_size() -> u64 {
     *FP.get_or_init(|| {
         let mine = fresh().expect("the host refuses the first confined process");
         let s = &mine;
-        // SAFETY: nobody uses it yet.
-        let s = unsafe { &*s.lanes[0].get() };
+        let s = &s.lanes[0];
         let (_, fp) = s.frame().expect("first frame");
         assert_eq!(s.word(fp + 464) as u32, 0x4650_5853, "no extended state in signal frames");
         // struct _fpx_sw_bytes: magic, extended_size, xfeatures, xstate_size
@@ -1033,6 +1045,36 @@ mod tests {
         }
         panic!("left over: {:?} and {} of nobody, {before} before", used.each_ref().map(|u| u.account.now()), weigh::nobody().now());
     }
+    /// The registers of a guest thread lie in the pages of one lane, and no lock of the machine is held while it runs: a second CPU on the
+    /// same lane would mix up two guests' threads. It ends its own machine instead, and doesn't wait.
+    #[test]
+    fn a_lane_has_one_cpu_at_a_time() {
+        let _one = alone();
+        let s = fresh().expect("a confined process");
+        let first = s.lanes[0].guest();
+        let t = s.clone();
+        let (tell, told) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || {
+            drop(t.lanes[0].guest());
+            let _ = tell.send(());
+        });
+        // Until it is through, or ends in a panic and takes its end of the channel along.
+        let r = told.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(r, Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "a second CPU on a lane waited or went on");
+        drop(first);
+        let said = second.join().unwrap_err();
+        assert_eq!(said.downcast_ref(), Some(&"two CPUs on one lane"));
+        drop(s.lanes[0].guest());
+    }
+    /// The control of the test above: with a plain lock the second waits for the first.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_second_cpu_that_waits_for_a_lane_is_noticed() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let o = c.env("PK_TWOONLANE", "1").args(["--exact", "native::tests::a_lane_has_one_cpu_at_a_time"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert!(!o.status.success() && said.contains("a second CPU on a lane waited or went on"), "{said}");
+    }
     /// The confined side writes the two words that say where its registers lie. We copy to and from there, so an address
     /// outside of its own pages would be our memory or another process's. The nearest ones below matter most: with the length
     /// added they come out small again.
@@ -1045,8 +1087,8 @@ mod tests {
                 break s;
             }
         };
-        // SAFETY: nobody else uses it, and its process sleeps.
-        let l = unsafe { &*s.lanes[0].get() };
+        // Nobody else uses it, and its process sleeps.
+        let l = &s.lanes[0];
         let (uc, fp) = l.frame().expect("an honest frame");
         let (n, end) = (fp_size(), l.base + l.ctl.len() as u64);
         let mut bad: Vec<u64> = (1..=2 * n / 64).map(|i| l.base - 64 * i).collect();

@@ -198,6 +198,7 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
+        native::tests::a_second_cpu_that_waits_for_a_lane_is_noticed smp::tests::a_machine_reached_without_its_lock_is_noticed \
         native::enter::after_fork_tests::a_new_process_that_allocates_is_noticed \
         mm::tests::the_control_of_writing_ahead || rc=1
     # Not controls, but only builds with the feature have them.

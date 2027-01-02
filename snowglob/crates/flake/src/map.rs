@@ -833,6 +833,32 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// One thread reads a page and lets go of its map; the other, whose map the page then is alone, writes to it in place. Under Miri
+    /// (scripts/miri.sh), which reports it if nothing makes the write come after the read.
+    #[test]
+    fn the_last_of_two_threads_writes_after_the_other_has_read() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let mut ours = PageMap::new();
+        // SAFETY: nobody else has the map.
+        unsafe { ours.get_mut(1)[0] = 7 };
+        let theirs = ours.clone();
+        // Puts nothing in order but the two calls of the test: only the count of references may do more.
+        let gone = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let m = theirs;
+                // SAFETY: nobody writes to the page while two maps have it.
+                assert_eq!(unsafe { m.get(1).unwrap().bytes() }[0], 7);
+                drop(m);
+                gone.store(true, Relaxed);
+            });
+            while !gone.load(Relaxed) {
+                std::thread::yield_now();
+            }
+            // SAFETY: the map is this thread's own, and no other has the page.
+            unsafe { ours.get_mut(1)[0] = 9 };
+        });
+    }
     /// Everything is given back, even when maps are dropped on other threads.
     #[test]
     fn no_leaks_across_threads() {
