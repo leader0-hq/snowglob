@@ -52,6 +52,11 @@ pub(crate) struct Pages {
     at: *mut u8,
     len: usize,
 }
+// SAFETY: the memory is mapped for as long as we live, and no method gives a reference to it but to an atomic (`ours` is for tests, and
+// unsafe to call). The other side writes at any time, so what is read is never trusted to stay. Of ours, one thread at a time uses what is
+// no atomic: the CPU of a lane its control pages, whoever holds `Stub::helper` the commands.
+unsafe impl Send for Pages {}
+unsafe impl Sync for Pages {}
 impl Pages {
     #[inline]
     fn range(&self, at: usize, len: usize) -> *mut u8 {
@@ -155,6 +160,8 @@ pub(crate) struct Place {
 }
 // SAFETY: the pointers are into mappings that stay.
 unsafe impl Send for Place {}
+// SAFETY: by reference a place tells its number and gives out `Pages`; to wipe it or to pass it on takes the place itself.
+unsafe impl Sync for Place {}
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Place {
     /// What the confined side is told, and what it maps.

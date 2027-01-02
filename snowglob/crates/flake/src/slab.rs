@@ -19,12 +19,19 @@ fn host_page() -> usize {
     usize::try_from(n).unwrap_or(4096).max(4096)
 }
 
+/// The start of a mapping that stays for as long as the process lives.
+struct Stays<T>(*mut T);
+// SAFETY: only an address: who reads or writes there says at that place why he may. Cells belong to who took them (`bits`, `free`), the
+// counts are atomic, and the numbers in `whose` are written with the lock of `bits` held.
+unsafe impl<T> Send for Stays<T> {}
+unsafe impl<T> Sync for Stays<T> {}
+
 pub(crate) struct Slab {
-    base: *mut u8,
-    refs: *const AtomicU32,
+    base: Stays<u8>,
+    refs: Stays<AtomicU32>,
     /// On whose number each cell is counted. Written by whoever takes it, with the lock of `bits` held.
     #[cfg(feature = "native")]
-    whose: *mut u16,
+    whose: Stays<u16>,
     cell: usize,
     cells: usize,
     first: usize,
@@ -45,10 +52,6 @@ pub(crate) struct Slab {
     /// count may be negative (it can free what another allocated), hence wrapping arithmetic.
     threads: Mutex<(usize, Vec<Arc<AtomicUsize>>)>,
 }
-// SAFETY: the pointers name process-lifetime mappings; cells are handed out through atomics/locks.
-unsafe impl Send for Slab {}
-unsafe impl Sync for Slab {}
-
 fn try_reserve(len: usize) -> Option<*mut u8> {
     if cfg!(miri) {
         // Miri has no address space to reserve.
@@ -146,10 +149,10 @@ impl Slab {
         let fd = if huge && !cfg!(miri) { bits::back(unsafe { raw.add(guard) }, bytes) } else { -1 };
         Slab {
             // SAFETY: inside the mapping.
-            base: unsafe { raw.add(guard) },
-            refs: reserve(cells * 4).cast(),
+            base: Stays(unsafe { raw.add(guard) }),
+            refs: Stays(reserve(cells * 4).cast()),
             #[cfg(feature = "native")]
-            whose: reserve(cells * 2).cast(),
+            whose: Stays(reserve(cells * 2).cast()),
             cell,
             cells,
             first,
@@ -167,18 +170,18 @@ impl Slab {
         }
     }
     pub fn base(&self) -> *mut u8 {
-        self.base
+        self.base.0
     }
     #[inline]
     pub fn ptr(&self, i: u32) -> *mut u8 {
         debug_assert!((i as usize) < self.cells);
         // SAFETY: indices come from `alloc` or are below `first`, so they are in range.
-        unsafe { self.base.add(i as usize * self.cell) }
+        unsafe { self.base.0.add(i as usize * self.cell) }
     }
     #[inline]
     fn rc(&self, i: u32) -> &AtomicU32 {
         // SAFETY: as for `ptr`.
-        unsafe { &*self.refs.add(i as usize) }
+        unsafe { &*self.refs.0.add(i as usize) }
     }
     fn refill(&self, into: &mut Vec<u32>) -> u32 {
         {
@@ -233,8 +236,12 @@ impl Slab {
     #[inline]
     #[must_use]
     pub fn decref(&self, i: u32) -> bool {
+        // The control of scripts/miri.sh: whoever gives up the last one doesn't see what the others did before.
+        #[cfg(snowglob_miri_control)]
+        return self.unique(i) || self.rc(i).fetch_sub(1, Relaxed) == 1;
+        #[cfg(not(snowglob_miri_control))]
         // A unique reference cannot race with anyone.
-        self.unique(i) || self.rc(i).fetch_sub(1, AcqRel) == 1
+        return self.unique(i) || self.rc(i).fetch_sub(1, AcqRel) == 1;
     }
     #[inline]
     pub fn free(&self, key: Key, i: u32) {

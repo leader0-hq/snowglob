@@ -2,7 +2,8 @@
 # The `unsafe` code that makes no host call, under Miri: each test of the set below with Stacked Borrows, then with Tree Borrows.
 # Then the controls: with `--cfg snowglob_miri_control` a second reference to the current CPU is written beside the one that
 # `Slots` handed out (crates/flurry/src/slots_native.rs, `Slots::at`), and Miri must call that undefined behaviour under both.
-# And one for each fault planted in the buffer of storage (crates/storage/src/io.rs, `fault`, switched on with the feature hostile):
+# The same cfg lets a count of references put nothing in order (crates/flake/src/slab.rs, `decref`): a page is then written while another
+# thread may still read it. And one for each fault planted in the buffer of storage (crates/storage/src/io.rs, `fault`, switched on with the feature hostile):
 # an allocation of no bytes, writes past the end, a byte shown that was not written, a layout given back that is not the one allocated,
 # two buffers that own one allocation, a read through `&self` that writes while another thread reads; the instruction of the checksums
 # (shared.rs, util.rs) used without asking the processor, which here has none; and getrandom asked for more than the pool holds.
@@ -31,7 +32,7 @@ TARGET=${MIRI_TARGET_DIR:-$SNOWGLOB/target/miri-check}
 SET=(
     # Frames, the copy-on-write page map and the slab, on a heap backing (slab.rs: `cfg!(miri)` reserves with the allocator), and the
     # copy of guest memory (raw.rs) while another thread writes it.
-    "flake|--lib|held::tests::copies_count_and_go cost::tests::what_is_given_away_counts_on_the_other map::tests::clone_isolates_writes map::tests::a_copy_of_a_fork_point_owns_only_what_it_writes map::waits::a_shared_page_waits_when_its_whole_map_goes raw::tests::a_page_that_a_guest_writes slab::bits::tests::a_panic_puts_the_number_back slab::bits::tests::an_extent_on_an_empty_arena_is_counted_once"
+    "flake|--lib|held::tests::copies_count_and_go cost::tests::what_is_given_away_counts_on_the_other map::tests::clone_isolates_writes map::tests::a_copy_of_a_fork_point_owns_only_what_it_writes map::tests::the_last_of_two_threads_writes_after_the_other_has_read map::waits::a_shared_page_waits_when_its_whole_map_goes raw::tests::a_page_that_a_guest_writes slab::bits::tests::a_panic_puts_the_number_back slab::bits::tests::an_extent_on_an_empty_arena_is_counted_once"
     # The same without the feature native: the slab without its shared-memory backing.
     "flake|--lib --no-default-features|held::tests::copies_count_and_go map::tests::clone_isolates_writes raw::tests::a_page_that_a_guest_writes"
     # The filesystem's codec: an image encoded and decoded, and damaged images refused (smaller under Miri, see props.rs).
@@ -46,6 +47,7 @@ SET=(
 # The controls: FLAGS FOR RUSTC|A SWITCH FOR MIRI'S ENVIRONMENT|A LINE AS IN THE SET, ONE TEST|THE FILE WHERE MIRI MUST FIND UNDEFINED BEHAVIOUR.
 CONTROLS=(
     "--cfg snowglob_miri_control||flurry|--lib|slots_native::tests::the_current_cpu_stays_valid_while_the_others_are_reached|slots_native.rs"
+    "--cfg snowglob_miri_control||flake|--lib|map::tests::the_last_of_two_threads_writes_after_the_other_has_read|map.rs"
     "|PK_BUFEMPTY|storage|--lib --features hostile|io::tests::an_empty_buffer_has_a_page|io.rs"
     "|PK_BUFSHORT|storage|--lib --features hostile|io::tests::it_grows_and_keeps_what_it_has|io.rs"
     "|PK_BUFSHORT|storage|--lib --features hostile|io::tests::zeroes_make_it_grow|io.rs"

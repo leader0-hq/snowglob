@@ -96,6 +96,12 @@ flurry/native.rs | 1 | from the first process, before there are guests; compared
     FP_PARTS.store(s.word(fp + 472), Relaxed);
 flurry/native.rs | 1 | in the page of commands, which the confined process maps for reading only: written by us alone, under the kernel lock, and wiped when a process starts
     self.place.as_ref().map(|p| p.commands().atomic(abi::POOL_OPEN as usize))
+flurry/native.rs | 1 | only written
+            page.atomic(o).store(v, Relaxed);
+flurry/native.rs | 1 | only written
+                page.atomic(1024 + 8 * c).store(o.load(Relaxed) as u64, Relaxed);
+flurry/native.rs | 1 | only written
+                page.atomic(576 + 8 * c).store(lags(c), Relaxed);
 flurry/native.rs | 1 | the old value is not used; what the guest wrote there only changes how its own clock is read; a CAS loop that a writing guest can only make its own lane repeat
         page.atomic(280).fetch_max(mode(), Relaxed);
 flurry/native.rs | 1 | compared only: a larger number there, written by the guest, leaves the table unwritten, and only the guest's own clock reads it

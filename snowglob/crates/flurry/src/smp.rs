@@ -696,9 +696,42 @@ fn give_back() {
     *WANT.lock().unwrap() = true;
     CALL.notify_one();
 }
+/// What only the thread that holds the lock of its machine may reach. Builds for tests look whether it does; the product doesn't.
+struct Locked<T> {
+    of: UnsafeCell<T>,
+    #[cfg(any(test, debug_assertions, feature = "hostile"))]
+    by: std::sync::atomic::AtomicUsize,
+}
+// SAFETY: it is reached by one thread at a time, whoever holds the lock (`get`), so it goes from thread to thread and is never shared.
+unsafe impl<T: Send> Sync for Locked<T> {}
+impl<T> Locked<T> {
+    fn new(of: T) -> Locked<T> {
+        Locked {
+            of: of.into(),
+            #[cfg(any(test, debug_assertions, feature = "hostile"))]
+            by: Default::default(),
+        }
+    }
+    /// A number that no other living thread has.
+    #[cfg(any(test, debug_assertions, feature = "hostile"))]
+    fn me() -> usize {
+        HELD.with(|h| std::ptr::from_ref(h) as usize)
+    }
+    /// The calling thread has the lock, or is about to give it up.
+    fn held(&self, _yes: bool) {
+        #[cfg(any(test, debug_assertions, feature = "hostile"))]
+        self.by.store(if _yes { Self::me() } else { 0 }, Relaxed);
+    }
+    /// To use only while the lock is held.
+    fn get(&self) -> *mut T {
+        #[cfg(any(test, debug_assertions, feature = "hostile"))]
+        assert_eq!(self.by.load(Relaxed), Self::me(), "a machine reached without its lock");
+        self.of.get()
+    }
+}
 pub struct Smp<M: System> {
     lock: AtomicU32,
-    st: UnsafeCell<St<M>>,
+    st: Locked<St<M>>,
     /// Threads of the host that wait for the lock.
     host_waits: AtomicU32,
     lost: AtomicBool,
@@ -740,9 +773,7 @@ impl<M: System> Drop for Leaving<'_, M> {
         }
     }
 }
-// SAFETY: `st` is reached with `lock` held only.
-unsafe impl<M: System> Sync for Smp<M> {}
-unsafe impl<M: System> Send for Smp<M> {}
+// No `unsafe impl` for `Smp`: that its CPUs may share it is for the compiler to see (`Seat` asks for it), from `Locked` and the rest.
 
 /// What a CPU does after its turn.
 enum Next {
@@ -803,7 +834,7 @@ impl<M: System> Smp<M> {
         Arc::new_cyclic(|me| Smp {
             me: me.clone(),
             lock: AtomicU32::new(0),
-            st: UnsafeCell::new(st),
+            st: Locked::new(st),
             host_waits: AtomicU32::new(0),
             lost: Default::default(),
             for_memory: Default::default(),
@@ -831,12 +862,14 @@ impl<M: System> Smp<M> {
     fn lock(&self) {
         if self.lock.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
             HELD.with(|h| h.set(h.get() + 1));
+            self.st.held(true);
             crate::trace!("L");
             return;
         }
         let t = clock();
         self.lock_slow();
         HELD.with(|h| h.set(h.get() + 1));
+        self.st.held(true);
         crate::trace!("L");
         native::add(&self.times.contended, 1);
         native::add(&self.times.wait, clock() - t);
@@ -889,6 +922,7 @@ impl<M: System> Smp<M> {
     fn unlock(&self) {
         crate::trace!("N");
         HELD.with(|h| h.set(h.get() - 1));
+        self.st.held(false);
         if self.lock.swap(0, Release) == 2 {
             futex(&self.lock, 1, 1, None);
         }
@@ -1201,7 +1235,10 @@ impl<M: System> Smp<M> {
     }
     /// Give the confined processes back now, if no CPU has a host thread. For tests, and for a host short of memory.
     pub fn rest(&self) -> bool {
-        self.lock();
+        // PK_LOCKLESS=1, the control of a test: the machine is reached without its lock.
+        if snowglob_flake::switch("PK_LOCKLESS").is_err() {
+            self.lock();
+        }
         // SAFETY: we hold the lock.
         let st = unsafe { &mut *self.st.get() };
         let old = (st.away.count_ones() as usize == self.n).then(|| std::mem::take(&mut st.procs));
@@ -1557,7 +1594,7 @@ impl<M: System> Smp<M> {
         let mut me = self;
         let mut st = loop {
             match Arc::try_unwrap(me) {
-                Ok(s) => break s.st.into_inner(),
+                Ok(s) => break s.st.of.into_inner(),
                 Err(s) => me = s,
             }
             std::thread::sleep(Duration::from_micros(20));
@@ -1593,8 +1630,10 @@ impl<M: System> Cpus<M> {
         // From now on the caller may give up the right to start threads.
         spawn_sure("first", || ());
         let smp = Smp::make(M::nothing(), Procs::new(), ncpu(), None, true);
-        // SAFETY: nobody else has it yet.
+        smp.lock();
+        // SAFETY: we hold the lock, and nobody else has it yet.
         unsafe { (*smp.st.get()).park = true };
+        smp.unlock();
         Cpus { smp, turn: Turn::new(), luck: 0 }
     }
     /// Run for at most `ns`, until nothing can run, `stop` is set (seen within a slice) or there is output.
@@ -1857,7 +1896,7 @@ mod tests {
         let new = || Smp::new(Machine::nothing(), 1, None);
         let (bad, free, good) = (new(), new(), new());
         // SAFETY: nobody else knows them yet.
-        let st = |s: &Arc<Smp<Machine>>| unsafe { &mut *s.st.get() };
+        let st = |s: &Arc<Smp<Machine>>| unsafe { &mut *s.st.of.get() };
         let soon = clock() + 50_000_000;
         // One crashed with the lock held, one after it let go.
         bad.lock.store(1, SeqCst);
@@ -1895,6 +1934,34 @@ mod tests {
         };
         assert_eq!(run(false), (true, false), "without the fault");
         assert_eq!(run(true), (false, true), "with it");
+    }
+    /// Every way to a machine from outside goes through its lock, which `Locked::get` looks at in builds for tests.
+    #[test]
+    fn who_reaches_a_machine_has_its_lock() {
+        let s = Smp::new(Machine::nothing(), 2, None);
+        s.with(|_, _| ());
+        s.freeze();
+        s.thaw();
+        s.drive_for(1_000_000, |_, _| true);
+        s.alarm();
+        s.rest();
+        // One that somebody else has locked is no more ours than one that nobody has.
+        s.lock();
+        let t = s.clone();
+        let r = std::thread::spawn(move || _ = t.st.get()).join();
+        s.unlock();
+        assert!(r.is_err(), "another thread's lock counted as ours");
+        let t = vec![];
+        s.finish(t);
+    }
+    /// The control of the test above: `rest` without the lock.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_machine_reached_without_its_lock_is_noticed() {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let o = c.env("PK_LOCKLESS", "1").args(["--exact", "smp::tests::who_reaches_a_machine_has_its_lock"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("a machine reached without its lock"), "{said}");
     }
     /// The hook ends the whole server at a panic while a machine is locked. When a machine is given up, the thread that had it locked
     /// goes on with others: whatever it was counted for must be gone, or the next harmless panic, in any machine, ends everybody's.

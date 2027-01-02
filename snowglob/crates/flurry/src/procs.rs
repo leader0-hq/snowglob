@@ -206,7 +206,7 @@ pub(crate) struct Stub {
     pub(crate) pid: i32,
     /// Its bell that ends it.
     pub(super) end: Option<OwnedFd>,
-    pub(super) lanes: Vec<std::cell::UnsafeCell<Lane>>,
+    pub(super) lanes: Vec<Lane>,
     /// Held while commands run. There is one helper and one command page.
     pub(super) helper: Mutex<Option<Calls>>,
     /// Commands in the order in which our kernel decided them, not begun yet, and the number of the last one.
@@ -244,8 +244,11 @@ impl Stub {
         }
     }
 }
-unsafe impl Send for Stub {}
-unsafe impl Sync for Stub {}
+// Shared by the CPUs of a machine, and the compiler sees that each part may be: no `unsafe impl` here.
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<Stub>()
+};
 impl Drop for Stub {
     fn drop(&mut self) {
         // Its parent, the zygote, ignores SIGCHLD, so no zombie stays.
@@ -826,8 +829,8 @@ impl Host {
         let mut lanes = vec![];
         for (i, [fd, bell]) in sent.into_iter().flatten().enumerate() {
             let (ctl, base) = place.lane(i);
-            let mut l = Lane { guest: Door::new(fd, None), ctl, base, bell };
-            if l.guest.wait().is_none() {
+            let l = Lane { door: Door::new(fd, None).into(), ctl, base, bell };
+            if l.guest().wait().is_none() {
                 // Somebody ended it already.
                 self.end(id, place);
                 return false;
@@ -840,7 +843,7 @@ impl Host {
                 // SAFETY: a plain system call with a valid mask.
                 unsafe { libc::syscall(libc::SYS_sched_setaffinity, l.word(88) as i32, 8, &c) };
             }
-            lanes.push(l.into());
+            lanes.push(l);
         }
         add(&STATS.stubs, 1);
         LIVE.fetch_add(1, Relaxed);

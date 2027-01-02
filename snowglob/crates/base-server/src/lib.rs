@@ -1,4 +1,7 @@
 //! Sessions, durability, wake-on-TCP and the HTTP API around `snowglob_crystal::Machine`.
+#[cfg(test)]
+#[path = "../../after_fork.rs"]
+mod after_fork;
 pub mod api;
 pub mod auth;
 pub mod bench;

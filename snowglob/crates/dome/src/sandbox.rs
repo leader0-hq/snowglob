@@ -289,6 +289,18 @@ pub fn route_thread() -> Strict {
     }
     Strict(std::marker::PhantomData)
 }
+/// Before a `fork` whose child goes on with our code: of other threads only the locks that they hold would be there. `Err`: some run.
+/// Without /proc nobody can say, and it is as if there were none.
+pub fn before_fork() -> io::Result<()> {
+    // PK_THREADED=1, the control of a test: another thread runs.
+    if snowglob_flake::switch("PK_THREADED").is_ok() {
+        std::thread::Builder::new().name("planted".into()).spawn(|| std::thread::sleep(std::time::Duration::from_secs(600)))?;
+    }
+    if !Path::new("/proc/self/task").is_dir() {
+        return Ok(());
+    }
+    alone()
+}
 /// Filters and file rules hold for the calling thread and what it starts, so there must be no other.
 fn alone() -> io::Result<()> {
     let t = std::time::Instant::now();
@@ -730,31 +742,44 @@ pub mod pull {
         c.process_group(0);
         // SAFETY: a plain query.
         let me = unsafe { libc::getpid() };
+        // PK_CARELESS=1, the control of a test: the child allocates.
+        let careless = snowglob_flake::switch("PK_CARELESS").is_ok();
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             c.pre_exec(move || {
-                // It ends when we do, and we when the server does.
-                setup_call(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
-                if libc::getppid() != me {
-                    return Err(io::Error::other("the starter is gone"));
+                if careless {
+                    drop(std::hint::black_box(Box::new(0u8)));
                 }
-                // The places on 4, 5 and 6, which the helper uses in place of their paths (`helper_main`).
-                let mut r = libc::dup2(fd, 3);
-                for (f, t) in dirs.iter().zip(PLACES) {
-                    if *f >= 0 && r >= 0 {
-                        r = libc::dup2(*f, t);
-                    }
-                }
-                if r < 0 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
+                before(me, fd, &dirs)
             });
         }
         let child = c.stdin(std::process::Stdio::null()).spawn()?;
         drop(theirs);
         Ok((ours, child.id() as i32))
+    }
+
+    /// What a helper does before it is its program: `fd` on 3, and the places on 4, 5 and 6, which it uses in place of their paths
+    /// (`helper_main`). `me`: its parent. No allocation, also where it fails: other threads may have been in the allocator at the fork.
+    fn before(me: i32, fd: RawFd, dirs: &[RawFd; 3]) -> io::Result<()> {
+        // SAFETY: plain calls without pointers, all async-signal-safe.
+        unsafe {
+            // It ends when we do, and we when the server does.
+            setup_call(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
+            if libc::getppid() != me {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            let mut r = libc::dup2(fd, 3);
+            for (f, t) in dirs.iter().zip(PLACES) {
+                if *f >= 0 && r >= 0 {
+                    r = libc::dup2(*f, t);
+                }
+            }
+            if r < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
     }
 
     /// Where a helper finds the unpack directory, the blob cache and the loaded images, if the starter could open them.
@@ -922,6 +947,56 @@ pub mod pull {
             install(&[GUEST, PROCESS, SERVER, GUEST_ARCH, PROCESS_ARCH], Maps::Files, true)?;
         }
         Ok(version > 0)
+    }
+
+    /// What a child does between `fork` and the program that it becomes, while other threads of ours may hold any lock.
+    #[cfg(test)]
+    mod after_fork_tests {
+        use super::*;
+        use crate::after_fork;
+        const NAME: &str = "sandbox::pull::after_fork_tests::a_new_process_allocates_nothing_before_its_program";
+
+        #[test]
+        fn a_new_process_allocates_nothing_before_its_program() {
+            if !after_fork::here() {
+                let (ok, said) = after_fork::passed(&mut after_fork::again(NAME));
+                return assert!(ok, "{said}");
+            }
+            // This program, which doesn't know the argument of a helper and ends.
+            let dir = || held(&std::env::temp_dir(), true);
+            let places = Places { dirs: [dir(), dir(), None], program: held(&std::env::current_exe().unwrap(), false).unwrap() };
+            let ended = |pid| {
+                let mut st = 0;
+                // SAFETY: our own child, and a number for the answer.
+                assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+                st
+            };
+            let n = after_fork::calls(|| _ = ended(spawn_one(&places).unwrap().1));
+            assert_eq!(n, 0, "calls of the allocator between fork and exec");
+            // Where it fails, it allocates nothing either: with another parent than it should have, and with nothing to put on 3.
+            let mut answers = [0; 2];
+            let n = after_fork::calls(|| {
+                // SAFETY: plain queries; the children end here.
+                let me = unsafe { libc::getpid() };
+                for (i, (parent, fd, why)) in [(me + 1, 0, libc::ESRCH), (me, -1, libc::EBADF)].into_iter().enumerate() {
+                    let pid = unsafe { libc::fork() };
+                    if pid == 0 {
+                        let said = before(parent, fd, &[-1; 3]).map_err(|e| e.raw_os_error());
+                        unsafe { libc::_exit((said != Err(Some(why))) as i32) };
+                    }
+                    answers[i] = ended(pid);
+                }
+            });
+            assert_eq!(n, 0, "calls of the allocator where the child fails");
+            assert_eq!(answers, [0; 2], "another error than it should be");
+        }
+        /// The control: the child allocates once.
+        #[test]
+        #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+        fn a_new_process_that_allocates_is_noticed() {
+            let (ok, said) = after_fork::passed(after_fork::again(NAME).env("PK_CARELESS", "1"));
+            assert!(!ok && said.contains("calls of the allocator between fork and exec"), "{said}");
+        }
     }
 }
 

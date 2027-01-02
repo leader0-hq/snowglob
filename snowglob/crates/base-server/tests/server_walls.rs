@@ -907,3 +907,28 @@ fn what_the_server_starts_first_is_prepared_as_the_server() {
     assert!(kids.len() >= 2, "the parent of the confined processes and the starter of helpers: {kids:?}");
     assert!(wrong.is_empty(), "started otherwise than the server, which may have {ours:?} descriptors: {wrong:?}");
 }
+
+/// The two processes that are made by `fork` alone and go on with our code are made while no other thread runs: a lock that one of those
+/// held would stay locked in the child for ever. The server looks before, and doesn't start otherwise. Every other test here has it start;
+/// this one plants a thread, so only builds with the feature hostile have it.
+#[test]
+#[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+fn a_thread_before_the_first_processes_keeps_the_server_from_starting() {
+    for (name, extra) in [("one", &[][..]), ("multi", &["--multi"][..])] {
+        let dir = std::env::temp_dir().join(format!("snowglob-e2e-threaded-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_snowglob"));
+        c.args(["serve", "--image", "127.0.0.1:1/x:1", "--listen", "127.0.0.1:0", "--data"]).arg(&dir).args(extra);
+        let mut child = c.env("PK_THREADED", "1").stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let t = Instant::now();
+        while child.try_wait().unwrap().is_none() && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let went_on = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let said = String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!went_on && said.contains("threads already run") && said.contains("planted"), "{name}: {said}");
+    }
+}

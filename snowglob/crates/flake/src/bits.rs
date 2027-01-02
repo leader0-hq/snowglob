@@ -148,7 +148,7 @@ impl Slab {
         b.by[n as usize] += 1;
         net_add(1);
         // SAFETY: in range, as for `ptr`; the lock is held, as `b` shows.
-        unsafe { *self.whose.add(i as usize) = n };
+        unsafe { *self.whose.0.add(i as usize) = n };
     }
     /// Cells in use: all, those counted on `n`, and those counted on others, not on nobody.
     pub fn held(&self, n: u16) -> (usize, usize, usize) {
@@ -161,7 +161,7 @@ impl Slab {
     pub fn assign(&self, i: u32, n: u16) {
         let mut b = self.bits();
         // SAFETY: as in `note`; the caller has a reference.
-        let old = unsafe { *self.whose.add(i as usize) };
+        let old = unsafe { *self.whose.0.add(i as usize) };
         if old == 0 && n != 0 && b.words[i as usize / 64] >> (i % 64) & 1 == 0 {
             b.by[0] -= 1;
             let _for = count_on(n);
@@ -173,7 +173,7 @@ impl Slab {
         let mut b = self.bits();
         for &i in v {
             // SAFETY: as in `note`; the caller has a reference.
-            let old = std::mem::take(unsafe { &mut *self.whose.add(i as usize) });
+            let old = std::mem::take(unsafe { &mut *self.whose.0.add(i as usize) });
             if b.by.is_empty() {
                 b.by.push(0);
             }
@@ -294,7 +294,7 @@ impl Slab {
         b.live -= 1;
         let _ = NET.try_with(|n| n.set(n.get().wrapping_sub(1)));
         // SAFETY: as in `note`.
-        b.by[unsafe { *self.whose.add(i as usize) } as usize] -= 1;
+        b.by[unsafe { *self.whose.0.add(i as usize) } as usize] -= 1;
         // Single cells fill the holes low down; runs come from what follows.
         b.one = b.one.min(i as usize / 64);
         if b.call_at != 0 && b.slack(self.away.load(Relaxed)) > b.call_at {

@@ -54,18 +54,18 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Kind | What must hold | Where it is checked |
 |---|---|---|
 | Calls of the C library and the kernel (`libc::...`) | pointers name live memory of ours of the length given; structures match the kernel's ABI; a descriptor is open and owned once | mostly by reading; the walls' tests where the call makes a wall (`dome`) |
-| Between `fork` and `exec` | only async-signal-safe calls in the child; or no other thread runs yet | by reading; `the_zygote_gets_nothing_else_of_ours_or_does_not_run`, `the_front_and_the_starter_may_do_only_their_work` |
+| Between `fork` and `exec` | only async-signal-safe calls in the child; or no other thread runs yet | that the child allocates nothing: `a_new_process_allocates_nothing_before_its_program`, one for each such child, with the control `PK_CARELESS`. That no other thread runs: `before_fork` looks, and the server doesn't start otherwise (`a_thread_before_the_first_processes_keeps_the_server_from_starting`). Any other call that isn't async-signal-safe: by reading |
 | The rest of a machine (`at_rest`, `Vm::dup`, `encode`, `decode`, `seal`, `Keep::*`) | no guest of the machine runs or begins while its pages are copied or read | by reading at the callers: `Vm::run` takes the machine by `&mut`, `Smp::host` moves it into the engine for the run (what `Real` holds meanwhile is a stand-in that never ran), a session is reached through its `Mutex<Core>`, and `Cpus::run` returns only when every CPU is parked (`settle`). So no server thread can name a machine that runs, and the server's rows stay by reading. What is checked: a door of the machine (copy, `encode`, `decode` for the base, `seal`, `branch_point`) called on the engine's own machine inside a run, by code that believes it rests, ends the process (`Driven`, `check_rest`; control `PK_COPYRUN`, `a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it`); `may_copy` ends a copy made on a thread that works for a running machine (`a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE`); the engine keeps guests out while the host copies (`nobody_runs_while_the_host_copies`) |
 | Frames of the arena (`flake`) | an index comes from `alloc`; a page is written only while its reference count is 1; a page mapped by a confined process is not freed | `fuzz/memmodel` (`threads_share_and_drop_maps`), the unit tests of `flake`, and the book of the native tests with its controls ([verify/book](../verify/book/README.md)) |
 | Guest pages and control pages (`flurry/src/guest.rs`, `place.rs`, `native.rs`) | a piece of memory stays inside one live page; a word of the shared pages is read once and stays inside | the bounds by Kani proofs ([verify/edges](../verify/edges/README.md)), and the Verus proofs of `place.rs` and `pagestate.rs`; that the page is live and, for a write, this machine's alone, mostly by reading |
-| `Send` and `Sync` of types with raw pointers or `UnsafeCell` | what is shared is reached under a lock, by atomics, or by one thread only | by reading |
+| `Send` and `Sync` of types with raw pointers or `UnsafeCell` | what is shared is reached under a lock, by atomics, or by one thread only | the `unsafe impl`s are on the smallest types, so the compiler checks what is built from them (`Stub`, `Smp`, `Slab`). The lock of a machine: builds for tests look at each use (`Locked::get`). A lane: a lock that never waits. References counted in `flake`: Miri, which also finds data races. The pages shared with a confined process: by reading |
 
 **Fixed while this was written:** `fuzz/memmodel` no longer compiled, as `Frame::bytes` and `PageMap::get_mut` had become `unsafe fn`
 (#250), so `check.sh full`'s step `fuzz` could not have passed since. It compiles again, and `threads_share_and_drop_maps` passed for
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**517 sites** in 68 files: 77 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**514 sites** in 68 files: 79 with a test, a proof or a switch named beside them, 435 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -140,7 +140,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone` |
-| `spawn` | block | `9c99924a` | only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_front_and_the_starter_may_do_only_their_work` |
+| `spawn` | block | `31c8046c` | only async-signal-safe calls between `fork` and `exec` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `starter` | block | `99bd1653` | a child we have not waited for, so its id is still its own | by reading only |
 | `send_frame` | block | `442f1c1b` | a valid descriptor and buffer | by reading only |
 | `send_frame` | block | `407c9a35` | a valid descriptor | by reading only |
@@ -440,7 +440,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `pull::die_with` | block | `8760d379` | `prctl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `07205594` | `fcntl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `c5b3ebf1` | `getpid` takes no pointer | by reading only |
-| `pull::spawn_one` | block | `43909ec8` | between `fork` and `exec` only async-signal-safe calls (`prctl`, `getppid`, `dup2`), no allocation | by reading only; exercised by `the_image_helper_keeps_to_its_own` (it can't see a call that isn't async-signal-safe) |
+| `pull::spawn_one` | block | `be024286` | between `fork` and `exec` only `before`, which makes async-signal-safe calls only and allocates nothing | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
+| `pull::before` | block | `9f87527a` | plain calls without pointers (`prctl`, `getppid`, `dup2`), run between `fork` and `exec`: no allocation, also where it fails | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, also for both ways to fail, and whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `pull::high` | block | `db31bbe6` | a valid descriptor; the copy is new and ours | by reading only |
 | `pull::high` | block | `ef3ba456` | `n` is a new descriptor (checked above), owned once | by reading only |
 | `pull::given` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
@@ -479,7 +480,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `spawn` | block | `21ec4e7a` | two new descriptors, owned once from here on, and closed on every way out | by reading only |
 | `spawn` | block | `47417d62` | the option is read from `on`, which lives | by reading only |
 | `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
-| `spawn` | block | `e1bf2ea3` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
+| `spawn` | block | `39bfb0c7` | as above; the child ends here, in the program or in `_exit` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 
 ## crates/flake/src/arena.rs
 
@@ -503,10 +504,10 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `Slab::note` | block | `3d41f2df` | `i` is a cell index below the slab's size (from `alloc`); the bits' lock is held, as the `&mut Bits` shows | by reading only; exercised by `each_cell_is_counted_on_who_took_it`, `a_tiny_arena_gives_each_cell_to_one` (an index out of range would not be seen) |
-| `Slab::assign` | block | `8fcc1aee` | as `note`; the caller holds a reference to cell `i`, and the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
-| `Slab::nobody` | block | `ca04838b` | as `note`; the caller holds references to the cells, and the lock is held | by reading only; exercised by `free_cells_with_memory_are_counted` |
-| `Slab::free_bit` | block | `8fcc1aee` | as `note`; the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
+| `Slab::note` | block | `d0c273ef` | `i` is a cell index below the slab's size (from `alloc`); the bits' lock is held, as the `&mut Bits` shows | by reading only; exercised by `each_cell_is_counted_on_who_took_it`, `a_tiny_arena_gives_each_cell_to_one` (an index out of range would not be seen) |
+| `Slab::assign` | block | `45148c9b` | as `note`; the caller holds a reference to cell `i`, and the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
+| `Slab::nobody` | block | `ffe29d6e` | as `note`; the caller holds references to the cells, and the lock is held | by reading only; exercised by `free_cells_with_memory_are_counted` |
+| `Slab::free_bit` | block | `45148c9b` | as `note`; the lock is held | by reading only; exercised by `each_cell_is_counted_on_who_took_it` |
 | `Slab::empty` | block | `258e65c5` | the range lies in the slab's own shared mapping, and the caller owns those cells: nobody else sees them lose their contents | by reading only |
 | `Slab::empty` | block | `87729216` | the caller owns the `n` cells from `i`, inside the mapping | by reading only |
 | `Slab::trim` | block | `0d284640` | the words given back are wholly free under the lock: no cell of them is referenced | `trim_gives_back_only_what_is_free`, `free_cells_between_others_give_their_memory_back` (the contents of cells in use are checked after each trim) |
@@ -569,16 +570,16 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `host_page` | block | `e478079f` | `sysconf` takes no pointer | by reading only |
-| `unsafe impl Send for Slab` | impl | `b9d930c2` | the pointers name mappings that live as long as the process; cells are handed out under the bits' lock and by atomic counts | by reading only; exercised by `no_leaks_across_threads`, `threads_share_and_drop_maps` (no race checker) |
-| `unsafe impl Sync for Slab` | impl | `123981a9` | as `Send`: shared access goes through the lock and atomics | by reading only; exercised by `no_leaks_across_threads`, `threads_share_and_drop_maps` (no race checker) |
+| `unsafe impl<T> Send for Stays<T>` | impl | `40590e93` | only an address in a mapping that lives as long as the process; each use says at its own place why it may read or write there | by reading only that each use is allowed; for pages and the counts of references under Miri, with Stacked and with Tree Borrows (`scripts/miri.sh`): `the_last_of_two_threads_writes_after_the_other_has_read`, whose control (`snowglob_miri_control`) takes the order out of `decref`, and Miri reports the data race |
+| `unsafe impl<T> Sync for Stays<T>` | impl | `a46cae36` | as `Send`; cells are handed out under a lock and by atomic counts | as `Send` |
 | `try_reserve` | block | `d9ec56a6` | under Miri only: the layout is never of size 0 | by reading only |
 | `try_reserve` | block | `b5e14f21` | a new anonymous mapping aliases nothing; the result is checked for `MAP_FAILED` | by reading only |
 | `affordable` | block | `f6660916` | the range was mapped just before and never used | by reading only |
 | `Slab::new` | block | `3f9231d9` | the three ranges (guard, counts, cells) lie inside the mapping just made | by reading only |
 | `Slab::new` | block | `32cde12a` | `raw + guard` lies inside the mapping just made | by reading only |
 | `Slab::new` | block | `32cde12a` | inside the mapping | by reading only |
-| `Slab::ptr` | block | `e5caf1cc` | `i` comes from `alloc` or is below `first`, so it is below the number of cells | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one`, `cells_below_the_first_go_to_nobody` (an index out of range would not be seen) |
-| `Slab::rc` | block | `e82c026a` | as `ptr`: `i` is in range | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one` |
+| `Slab::ptr` | block | `c79689d7` | `i` comes from `alloc` or is below `first`, so it is below the number of cells | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one`, `cells_below_the_first_go_to_nobody` (an index out of range would not be seen) |
+| `Slab::rc` | block | `cd548a11` | as `ptr`: `i` is in range | by reading only; exercised by `a_tiny_arena_gives_each_cell_to_one` |
 | `Slab::give_back` | block | `a5f98280` | whole host pages of the private mapping whose every cell is free and ours; contents are unspecified until `alloc` | by reading only |
 
 ## crates/flurry/src/ahead.rs
@@ -611,7 +612,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `learn` | block | `1aed22ba` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | by reading only; exercised by `learning_takes_no_other_error_for_good_news` (it can't see a call that isn't async-signal-safe) |
+| `learn` | block | `aec941f0` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `Door::anybody` | block | `dfd676eb` | one valid `pollfd` | by reading only |
 | `Door::wait` | block | `f2e11c62` | `n` is the structure of 80 bytes that `SECCOMP_IOCTL_NOTIF_RECV` fills | by reading only; exercised by `a_wait_ends_with_the_process_at_any_moment` |
 | `Door::gone` | block | `9882c177` | one valid `pollfd` | by reading only |
@@ -676,11 +677,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `Lane::load` | block | `a45c13ac` | the register state is plain numbers; the slice covers exactly it | Kani `registers_are_written_inside` |
 | `Lane::store` | block | `1c8e3cd2` | as above; every byte pattern is valid | Kani `registers_are_read_inside` |
 | `fuzz_frame` | block | `b34edf81` | in builds with `hostile` only: the descriptor is new, and owned once | by reading only |
-| `Stub::kick` | block | `27ac3d4e` | `bell` is set when the lane is made and never changes | by reading only |
-| `Go::lane` | block | `e1dc440a` | lane `i` is used by CPU `i` only, so this `&mut` is the only one | by reading only that one CPU uses each lane; the index: Kani `a_lane_number_lies_in_the_list` |
-| `Go::load` | block | `728a0cd2` | `ctl` is set when the lane is made and never changes | by reading only |
 | `Go::run` | block | `ffaff27e` | a private futex wake of a static | by reading only |
-| `fp_size` | block | `32b20a8b` | nobody uses the lane yet | by reading only |
 
 ## crates/flurry/src/pagestate.rs
 
@@ -692,6 +689,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
+| `unsafe impl Send for Pages` | impl | `951a67bf` | the memory is mapped as long as the process lives, and no safe method gives a plain reference to it | by reading only |
+| `unsafe impl Sync for Pages` | impl | `fd33ce74` | what both sides or two of our threads change is reached by atomics; the rest by one thread of ours at a time: the CPU of a lane its control pages, whoever holds `Stub::helper` the commands | by reading only but for two CPUs on one lane, which end the machine (`a_lane_has_one_cpu_at_a_time`, control `PK_TWOONLANE`) |
 | `Pages::range` | block | `a4bc1917` | `at + len` was just checked against the length of the pages | Kani `bytes_go_to_their_place` |
 | `Pages::one` | block | `1f3b5863` | `len` is a power of two and `at` was checked, so this is an aligned word inside | Kani `a_word_lies_inside` |
 | `Pages::word` | block | `ddfc722c` | inside, aligned, and mapped as long as we live | by reading only that the mapping lives; inside and aligned: Kani `a_word_lies_inside` |
@@ -704,6 +703,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `erase` | block | `25f32324` | whoever calls holds the place alone | by reading only; exercised by `a_place_that_cannot_be_wiped_stops_nobody` |
 | `behind` | block | `8ec8042b` | the callers stay inside a mapping of ours | by reading only |
 | `unsafe impl Send for Place` | impl | `4b5b03d1` | the pointers are into mappings that live as long as the place | by reading only |
+| `unsafe impl Sync for Place` | impl | `75848c9a` | by `&Place` only its number and `Pages` can be had; to wipe or pass on a place takes the place itself | by reading only |
 | `Place::left` | block | `f8103ca8` | the place belongs to nobody, so nobody writes it | by reading only; exercised by `a_place_used_again_shows_nothing` |
 | `unsafe impl Send for Clean` | impl | `04982408` | as for `Place` | by reading only |
 | `unsafe impl Send for Places` | impl | `386c0815` | as for `Place` | by reading only |
@@ -718,8 +718,6 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `map` | block | `0b834ea0` | a new shared mapping of our own file; the result is checked for `MAP_FAILED` (no `SAFETY` comment) | by reading only |
 | `lasting` | block | `e47301ce` | two calls without pointers | by reading only (nothing to check: no pointer) |
 | `open_host` | block | `0136482f` | plain calls on our end of the link; the kernel fills the message no further than the lengths given | by reading only |
-| `unsafe impl Send for Stub` | impl | `1fb1171b` | the lanes are `UnsafeCell`s, each used by the CPU of its number only (see `Go::lane`); the other fields shared are atomics, locks or set once (no `SAFETY` comment) | by reading only |
-| `unsafe impl Sync for Stub` | impl | `bc6ab519` | as `Send` (no `SAFETY` comment) | by reading only |
 | `know_files` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
 | `know_files` | block | `8635ebda` | the call fills a struct of ours | by reading only |
 | `task_limit` | block | `7e2fd4b6` | `rlimit` is plain numbers, all zeros valid | by reading only |
@@ -759,8 +757,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 |---|---|---|---|---|
 | `futex` | block | `c966bdd2` | a private futex wait or wake on a live word of ours; the timeout, if any, lives | by reading only |
 | `prompt` | block | `4a414410` | `prctl` with numbers only | by reading only |
-| `unsafe impl<M: System> Sync for Smp<M>` | impl | `edd93c65` | `st` (an `UnsafeCell`) is reached only with `lock` held | by reading only |
-| `unsafe impl<M: System> Send for Smp<M>` | impl | `c2eb608c` | as `Sync` | by reading only |
+| `unsafe impl<T: Send> Sync for Locked<T>` | impl | `0bf6094c` | one thread at a time reaches what is inside: the one that holds the lock of the machine. The bound `T: Send` is the compiler's to check | `Locked::get` looks at it in builds for tests (`who_reaches_a_machine_has_its_lock`, control `PK_LOCKLESS`), and so in all hostile runs; in the product by reading |
 | `Smp::vcpu` | block | `3d6e54c8` | `working(false)` marks this thread busy and claims no rest | by reading only |
 | `Smp::vcpu` | block | `e3666416` | a system call with numbers only | by reading only |
 | `Smp::vcpu` | block | `ec951968` | the engine's lock is held, so `st` is reached by this thread alone | by reading only |

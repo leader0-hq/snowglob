@@ -69,6 +69,8 @@ pub fn spawn(given: [RawFd; 3], restrict_branches: bool) -> std::io::Result<(Own
     cvt(unsafe { libc::setsockopt(ours.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED, (&on as *const i32).cast(), 4) } as i64)?;
     let fds = [given[0], given[1], given[2], theirs.as_raw_fd()];
     let (argv, envp) = ([c"stub".as_ptr(), std::ptr::null()], [std::ptr::null::<i8>()]);
+    // PK_CARELESS=1, the control of a test: the child allocates.
+    let careless = snowglob_flake::switch("PK_CARELESS").is_ok();
     // SAFETY: only async-signal-safe calls between fork and exec.
     let started = cvt(unsafe { libc::fork() } as i64)? as i32;
     if started == 0 {
@@ -77,6 +79,9 @@ pub fn spawn(given: [RawFd; 3], restrict_branches: bool) -> std::io::Result<(Own
             // Each step is checked: the program runs with what it is given and nothing else of ours, or not at all. A host that has no
             // close_range (before Linux 5.9) or a filter that refuses it would otherwise give it every descriptor without CLOEXEC.
             let fail = || libc::_exit(98);
+            if careless {
+                drop(std::hint::black_box(Box::new(0u8)));
+            }
             let mut hi = [0; 5];
             for (i, f) in fds.iter().chain([&bin.as_raw_fd()]).enumerate() {
                 hi[i] = libc::fcntl(*f, libc::F_DUPFD, 100);
@@ -309,5 +314,51 @@ mod tests {
         let r = std::panic::catch_unwind(|| start(&fds).map(|(_, pid)| pid));
         let Ok(r) = r else { panic!("the start panicked: the process that asked would end") };
         assert_eq!(r.map_err(|e| e.raw_os_error()), Err(Some(libc::EAGAIN)), "the host's error, as it is");
+    }
+}
+
+/// What a child does between `fork` and the program that it becomes, while other threads of ours may hold any lock.
+#[cfg(test)]
+mod after_fork_tests {
+    use super::*;
+    use crate::after_fork;
+    const NAME: &str = "zygote::after_fork_tests::a_new_process_allocates_nothing_before_its_program";
+
+    #[test]
+    fn a_new_process_allocates_nothing_before_its_program() {
+        if !after_fork::here() {
+            let (ok, said) = after_fork::passed(&mut after_fork::again(NAME));
+            return assert!(ok, "{said}");
+        }
+        // With each step that the host allows.
+        let n = after_fork::calls(|| {
+            for restrict in [false, can_restrict_branches().is_ok()] {
+                let fd = memory_file().unwrap();
+                let (_link, pid) = spawn([fd; 3], restrict).unwrap();
+                // Not before it is the program: ended earlier, it would have done nothing that could be seen.
+                let (exe, t) = (|p: i32| std::fs::read_link(format!("/proc/{p}/exe")), std::time::Instant::now());
+                // SAFETY: a plain query.
+                let mine = exe(unsafe { libc::getpid() }).unwrap();
+                while exe(pid).is_ok_and(|e| e == mine) {
+                    assert!(t.elapsed().as_secs() < 10, "it never was the program");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                // SAFETY: our own child.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    let mut st = 0;
+                    assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+                    assert!(!libc::WIFEXITED(st) || ![98, 99].contains(&libc::WEXITSTATUS(st)), "it never was the program");
+                }
+            }
+        });
+        assert_eq!(n, 0, "calls of the allocator between fork and exec");
+    }
+    /// The control: the child allocates once.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_new_process_that_allocates_is_noticed() {
+        let (ok, said) = after_fork::passed(after_fork::again(NAME).env("PK_CARELESS", "1"));
+        assert!(!ok && said.contains("calls of the allocator between fork and exec"), "{said}");
     }
 }

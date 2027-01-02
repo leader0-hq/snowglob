@@ -69,16 +69,19 @@ impl Bell {
     }
 }
 RS
+# `held` is no step of the model: nothing in the product, and in builds for tests a number that only who has the lock writes.
 block flurry/src/smp.rs <<'RS'
 fn lock(&self) {
     if self.lock.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
         HELD.with(|h| h.set(h.get() + 1));
+        self.st.held(true);
         crate::trace!("L");
         return;
     }
     let t = clock();
     self.lock_slow();
     HELD.with(|h| h.set(h.get() + 1));
+    self.st.held(true);
     crate::trace!("L");
     native::add(&self.times.contended, 1);
     native::add(&self.times.wait, clock() - t);
@@ -102,6 +105,7 @@ block flurry/src/smp.rs <<'RS'
 fn unlock(&self) {
     crate::trace!("N");
     HELD.with(|h| h.set(h.get() - 1));
+    self.st.held(false);
     if self.lock.swap(0, Release) == 2 {
         futex(&self.lock, 1, 1, None);
     }
@@ -345,7 +349,10 @@ if ASLEEP.load(SeqCst) == 1 {
 }
 #[cfg(feature = "hostile")]
 snowglob_flake::book::enter(self.stub.pid, self.stub.home.get().map_or(0, |h| h.as_ptr() as usize));
-let ok = l.guest.resume().then(|| l.guest.wait().is_some());
+let ok = {
+    let mut guest = l.guest();
+    guest.resume().then(|| guest.wait().is_some())
+};
 #[cfg(feature = "hostile")]
 snowglob_flake::book::leave(self.stub.pid);
 w.over();

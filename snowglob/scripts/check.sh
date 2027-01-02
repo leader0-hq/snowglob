@@ -198,11 +198,14 @@ controls() {
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib the_control_of_who_asks_first "${r[@]}" || rc=1
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         smp::tests::without_the_catch_a_crashed_machine_ends_the_timers follow::tests::a_frame_kept_that_is_somebody_elses_now_is_noticed \
+        native::tests::a_second_cpu_that_waits_for_a_lane_is_noticed smp::tests::a_machine_reached_without_its_lock_is_noticed \
+        native::enter::after_fork_tests::a_new_process_that_allocates_is_noticed \
         mm::tests::the_control_of_writing_ahead || rc=1
     # Not controls, but only builds with the feature have them.
     ! has flurry || cargo test "${how[@]}" -p snowglob-flurry --features hostile --lib "${r[@]}" --exact \
         profile::tests::each_stop_has_its_kind profile::tests::the_line_puts_the_costliest_first || rc=1
     ! has dome || cargo test "${how[@]}" -p snowglob-dome --features hostile --lib "${r[@]}" --exact \
+        zygote::after_fork_tests::a_new_process_that_allocates_is_noticed sandbox::pull::after_fork_tests::a_new_process_that_allocates_is_noticed \
         walls::tests::a_lock_that_stops_at_version_3_is_noticed walls::tests::a_line_that_claims_walls_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --test limit "${r[@]}" --exact writing_what_was_not_read_is_noticed || rc=1
     ! has flake || cargo test "${how[@]}" -p snowglob-flake --features hostile --lib "${r[@]}" --exact \
@@ -256,10 +259,12 @@ controls() {
         a_server_that_cuts_late_is_noticed acked_shows_what_was_synced_before_it_is_stored acked_reads_only_what_is_stored \
         opening_a_whole_long_log_is_noticed a_log_that_changes_between_recovery_reads_is_refused \
         share::a_refused_first_state_without_one_before_it_is_noticed \
+        a_thread_before_the_first_processes_keeps_the_server_from_starting \
         a_panic_behind_the_walls_prints_named_frames a_server_that_does_not_know_what_it_was_started_with_does_not_start \
         internal_errors_share_the_envelope the_control_finds_the_keys_in_a_pipe without_its_walls_a_process_of_the_helper_runs_on ephemeral_listener_controls_are_noticed || rc=1
     cargo test "${how[@]}" -p snowglob-base-server --features hostile --lib "${r[@]}" --exact \
         outbound::tests::with_the_queue_to_the_broker_uncounted_it_is_noticed tmpl::tests::tuning_through_a_link_is_noticed \
+        front::after_fork_tests::a_new_process_that_allocates_is_noticed \
         keep::tests::a_share_for_each_session_is_noticed front::tests::a_front_that_reads_the_tenants_data_is_noticed \
         front::tests::tenants_that_are_admitted_before_their_start_are_noticed \
         front::tests::the_control_gives_a_new_tenant_the_whole_task_limit \

@@ -14,6 +14,9 @@ compile_error!("the feature `native` is the only engine: build with the default 
 
 // For the paths of files that were in another crate.
 
+#[cfg(test)]
+#[path = "../../after_fork.rs"]
+mod after_fork;
 mod ahead;
 mod away;
 #[cfg(doctest)]
