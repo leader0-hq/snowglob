@@ -706,6 +706,7 @@ snowglob_base_edge src/lib.rs front::tests::sign_in_with_expect_100_continue_rou
 snowglob_base_edge src/lib.rs front::tests::stalled_or_dripping_sign_in_ends_at_deadline_and_frees_thread
 snowglob_base_edge src/lib.rs front::tests::strangers_do_not_have_all_tenants_looked_through
 snowglob_base_edge src/lib.rs http::tests::a_lost_client_is_noticed
+snowglob_base_edge src/lib.rs http::tests::close_wins_over_keep_alive_in_any_order
 snowglob_base_edge src/lib.rs http::tests::closing_after_a_stream_is_not_a_lost_client
 snowglob_base_edge src/lib.rs http::tests::expect_100_continue_not_sent_twice_with_full_head_or_empty_body
 snowglob_base_edge src/lib.rs http::tests::framing_does_not_depend_on_segmentation

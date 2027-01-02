@@ -182,7 +182,7 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
         query: query.into(),
         ..Default::default()
     };
-    let (mut len, mut chunked, mut expect) = (None, false, false);
+    let (mut len, mut chunked, mut expect, mut close) = (None, false, false, false);
     for l in lines {
         let found = field(l.as_bytes()).filter(|_| req.headers.len() < MAX_HEADERS);
         let (colon, from, to) = found.ok_or(Bad(400, "malformed header"))?;
@@ -203,7 +203,8 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
             "connection" => {
                 for t in v.split(',') {
                     match t.trim_matches(|c| c == ' ' || c == '\t').to_ascii_lowercase().as_str() {
-                        "close" => keep = false,
+                        // Counts wherever it stands, in this header or another.
+                        "close" => close = true,
                         "keep-alive" => keep = true,
                         _ => {}
                     }
@@ -224,7 +225,7 @@ fn parse_head(buf: &[u8], seen: usize) -> Result<Option<Head>, Bad> {
     if chunked && len.is_some() {
         return Err(Bad(400, "both Content-Length and Transfer-Encoding"));
     }
-    (req.keep, req.old) = (keep, version == "HTTP/1.0");
+    (req.keep, req.old) = (keep && !close, version == "HTTP/1.0");
     let framing = if chunked { Framing::Chunked } else { Framing::Len(len.unwrap_or(0)) };
     Ok(Some(Head { req, framing, expect, len: end + 4 }))
 }
@@ -1653,6 +1654,30 @@ mod tests {
         let error = &o[at..];
         let body = error.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or("");
         assert!(body.contains("\"error\""), "{o}");
+    }
+
+    /// RFC 9112, 9.3: a `close` among the options ends the connection, whatever else is said beside it. Who reads the last word as
+    /// the one that counts serves a request that its client, or a proxy in front, takes for never sent.
+    #[test]
+    fn close_wins_over_keep_alive_in_any_order() {
+        let next = "GET /next HTTP/1.1\r\nHost: x\r\n\r\n";
+        for version in ["HTTP/1.1", "HTTP/1.0"] {
+            for said in [
+                "Connection: close, keep-alive",
+                "Connection: keep-alive, close",
+                "Connection: close\r\nConnection: keep-alive",
+                "Connection: keep-alive\r\nConnection: close",
+                "Connection: Close ,\tx, KEEP-ALIVE",
+                "Connection: close\r\nX: y\r\nConnection: upgrade\r\nConnection: keep-alive, keep-alive",
+            ] {
+                let o = talk(format!("GET /first {version}\r\nHost: x\r\n{said}\r\n\r\n{next}").as_bytes(), usize::MAX);
+                assert!(o.contains("GET /first") && !o.contains("GET /next"), "{version}, {said}: the connection was kept: {o}");
+                assert!(o.contains("Connection: close\r\n") && !o.contains("Connection: keep-alive"), "{version}, {said}: {o}");
+            }
+            // The control: without `close` the same second request is served.
+            let o = talk(format!("GET /first {version}\r\nHost: x\r\nConnection: keep-alive, x\r\n\r\n{next}").as_bytes(), usize::MAX);
+            assert!(o.contains("GET /first") && o.contains("GET /next"), "{version}: {o}");
+        }
     }
 
     #[test]
