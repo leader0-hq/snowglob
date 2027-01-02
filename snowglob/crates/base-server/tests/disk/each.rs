@@ -516,7 +516,9 @@ fn a_loss_on_a_nearly_full_disk_is_found() {
     let lib = Disk::library(&base);
     let filler = disk.join("filler");
     let c = Case { base: &base, lib: &lib, key: &s.key, mode: "early-delta", before: &before, full: Some(&filler) };
-    let r = c.run("one", Fault::Io, 0, 0);
+    // A run that ended before its first look says nothing, and is done again.
+    let r = (0..TRIES).map(|_| c.run("one", Fault::Io, 0, 0)).find(|r| !(r.void && r.wrong.is_empty() && r.not_judged.is_empty()));
+    let r = r.unwrap_or_else(|| panic!("{VOID}, {TRIES} times"));
     let all = r.wrong.join("\n");
     println!("{all}\nnot judged:\n{}", r.not_judged.join("\n"));
     assert!(!all.is_empty(), "nothing was found, though each start forgot what was acknowledged last");
