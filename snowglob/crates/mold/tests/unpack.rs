@@ -233,7 +233,7 @@ fn fuzz() {
         }
         d.truncate(if rnd() % 8 == 0 { rnd() % d.len() } else { d.len() });
         // Fix the checksums so mutations reach the parser proper.
-        for h in d.chunks_exact_mut(512) {
+        for h in d.as_chunks_mut::<512>().0.iter_mut() {
             if &h[257..262] == b"ustar" {
                 seal(h);
             }

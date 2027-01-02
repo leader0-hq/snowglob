@@ -40,11 +40,11 @@ impl Bits {
         let (all, start) = (self.groups.len(), self.run / GROUP);
         let (mut looked, mut some) = (0, None);
         for g in (0..all).map(|d| (start + d) % all).filter(|&g| self.groups[g] > 0) {
-            for w in g * GROUP..((g + 1) * GROUP).min(self.words.len()) {
-                if let Some(at) = Bits::find(self.words[w], n) {
+            for (w, word) in self.words.iter().enumerate().skip(g * GROUP).take(GROUP) {
+                if let Some(at) = Bits::find(*word, n) {
                     return Some((w, at, n));
                 }
-                if some.is_none() && self.words[w] != 0 {
+                if some.is_none() && *word != 0 {
                     some = Some(w);
                 }
             }

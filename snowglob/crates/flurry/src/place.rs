@@ -210,7 +210,7 @@ impl Place {
     /// Words that are not zero: of the control pages and the commands.
     fn left(&self) -> [usize; PARTS] {
         // SAFETY: the place belongs to nobody.
-        self.parts().map(|p| unsafe { p.ours(0, p.len) }.chunks_exact(8).filter(|w| **w != [0; 8]).count())
+        self.parts().map(|p| unsafe { p.ours(0, p.len) }.as_chunks::<8>().0.iter().filter(|w| **w != [0; 8]).count())
     }
 }
 /// A place that nobody has used since all of it was wiped. This is what a new process gets.

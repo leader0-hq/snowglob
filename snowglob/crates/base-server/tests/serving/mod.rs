@@ -339,6 +339,22 @@ pub fn stream(s: &Server, name: &str, cmd: &str) -> TcpStream {
     t.write_all(q.as_bytes()).unwrap();
     t
 }
+/// The cargo target directory that this test is built in: the one above `CARGO_TARGET_TMPDIR` that holds `CACHEDIR.TAG`. Cargo 1.100
+/// put test programs deeper below it (under `build/`), so a fixed number of `parent()` steps no longer reaches it.
+pub fn target_dir() -> PathBuf {
+    let start = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let mut dir = start.as_path();
+    loop {
+        if dir.join("CACHEDIR.TAG").is_file() {
+            return dir.to_path_buf();
+        }
+        match dir.parent() {
+            Some(p) => dir = p,
+            None => panic!("no cargo target directory above {}", start.display()),
+        }
+    }
+}
+
 /// The scripted server, built now with this test's profile and features where cargo runs the test: `cargo test --test X` builds no
 /// examples, and an older one would test old code. Its place comes from the target directory (target/hostile too), not from this test's
 /// own program, which cargo 1.100 put elsewhere. Without cargo, the one that was built.
@@ -346,11 +362,11 @@ pub fn fakeserve() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+            let target = target_dir();
             let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
             if let Some(cargo) = std::env::var_os("CARGO") {
                 let mut c = Command::new(cargo);
-                c.args(["build", "--locked", "-q", "-p", env!("CARGO_PKG_NAME"), "--example", "fakeserve", "--target-dir"]).arg(target);
+                c.args(["build", "--locked", "-q", "-p", env!("CARGO_PKG_NAME"), "--example", "fakeserve", "--target-dir"]).arg(&target);
                 if profile == "release" {
                     c.arg("--release");
                 }

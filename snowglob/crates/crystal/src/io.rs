@@ -1405,7 +1405,7 @@ impl K<'_> {
         let mut ready = 0;
         let mut waits = Vec::new();
         let mut walk = Walk::default();
-        for e in b.chunks_exact_mut(8) {
+        for e in b.as_chunks_mut::<8>().0.iter_mut() {
             let fd = i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
             let ev = u16::from_le_bytes([e[4], e[5]]) as u32;
             let r = if fd < 0 {

@@ -1082,7 +1082,7 @@ impl K<'_> {
         }
         let mut b = vec![0u8; n as usize * 4];
         self.get(at, &mut b)?;
-        let mut g: Vec<u32> = b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let mut g: Vec<u32> = b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         for g in &mut g {
             *g = self.rgid(*g)?;
         }

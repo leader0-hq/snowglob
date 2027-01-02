@@ -285,7 +285,7 @@ impl Account {
     }
     /// The same, and take them.
     pub fn take(&self, fresh: u64, gone: u64) -> bool {
-        self.used.fetch_update(Relaxed, Relaxed, |u| self.holds(u, fresh, gone).then_some(u + fresh)).is_ok()
+        self.used.try_update(Relaxed, Relaxed, |u| self.holds(u, fresh, gone).then_some(u + fresh)).is_ok()
     }
     pub fn add(&self, n: u64) {
         self.used.fetch_add(n, Relaxed);
@@ -531,7 +531,7 @@ fn supers(dir: &Path) -> io::Result<Super> {
         let n = f.metadata()?.len().min(b.len() as u64) as usize;
         f.read_exact_at(&mut b[..n], 0)?;
         forget(&f, 0, b.len() as u64);
-        for (old, new) in places.iter_mut().zip(b.chunks_exact(PG).map(read_super)) {
+        for (old, new) in places.iter_mut().zip(b.as_chunks::<PG>().0.iter().map(|c| read_super(&c[..]))) {
             if new.as_ref().map(|n| n.0.seq) > old.as_ref().map(|o: &(Note, u64, String)| o.0.seq) {
                 *old = new;
             }

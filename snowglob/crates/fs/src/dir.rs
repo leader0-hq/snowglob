@@ -25,15 +25,15 @@ pub fn siphash13(data: &[u8]) -> u64 {
         v[3] = v[3].rotate_left(21) ^ v[0];
         v[2] = v[2].rotate_left(32);
     }
-    let mut it = data.chunks_exact(8);
-    for c in &mut it {
-        let m = u64::from_le_bytes(c.try_into().unwrap());
+    let (chunks, remainder) = data.as_chunks::<8>();
+    for c in chunks {
+        let m = u64::from_le_bytes(*c);
         v[3] ^= m;
         round(&mut v);
         v[0] ^= m;
     }
     let mut last = [0u8; 8];
-    last[..it.remainder().len()].copy_from_slice(it.remainder());
+    last[..remainder.len()].copy_from_slice(remainder);
     last[7] = data.len() as u8;
     let m = u64::from_le_bytes(last);
     v[3] ^= m;

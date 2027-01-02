@@ -33,15 +33,15 @@ pub fn hash(data: &[u8]) -> u64 {
         w[..b.len()].copy_from_slice(b);
         u64::from_le_bytes(w)
     };
-    let mut it = data.chunks_exact(64);
-    for c in &mut it {
+    let (chunks, remainder) = data.as_chunks::<64>();
+    for c in chunks {
         for i in 0..4 {
             let (a, b) = (word(&c[16 * i..16 * i + 8]), word(&c[16 * i + 8..16 * i + 16]));
             h[i] = fold(a ^ h[i], b ^ S[(i + 1) & 3]);
         }
     }
     let mut r = h.iter().fold(data.len() as u64, |r, &x| fold(r ^ x, S[0]));
-    for c in it.remainder().chunks(8) {
+    for c in remainder.chunks(8) {
         r = fold(r ^ word(c), S[1]);
     }
     fold(r, S[2])
@@ -397,7 +397,7 @@ impl Fs {
             // Trailing zeroes are implied; most of the last page of a file is slack.
             // SAFETY: `may_copy` above refuses a machine whose guests may write these pages.
             let b = unsafe { f.read() }.map_err(io::Error::other)?;
-            let n = b.chunks_exact(8).rposition(|c| c != [0; 8]).map_or(0, |i| 8 * i + 8);
+            let n = b.as_chunks::<8>().0.iter().rposition(|c| *c != [0; 8]).map_or(0, |i| 8 * i + 8);
             out.record(PAGE_REC, &b[..n])?;
         }
         for m in meta.chunks(CHUNK - 8) {

@@ -86,12 +86,12 @@ pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
 fn crc_hw(seed: u32, data: &[u8]) -> u32 {
     use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
     let mut c = !seed as u64;
-    let mut it = data.chunks_exact(8);
-    for w in &mut it {
-        c = _mm_crc32_u64(c, u64::from_le_bytes(w.try_into().unwrap()));
+    let (chunks, remainder) = data.as_chunks::<8>();
+    for w in chunks {
+        c = _mm_crc32_u64(c, u64::from_le_bytes(*w));
     }
     let mut c = c as u32;
-    for &b in it.remainder() {
+    for &b in remainder {
         c = _mm_crc32_u8(c, b);
     }
     !c

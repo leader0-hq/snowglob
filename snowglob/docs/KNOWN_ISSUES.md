@@ -175,12 +175,6 @@ Also refused for want of them: the walls of `crates/dome` (its unit tests), the 
 starts a machine (`crates/base-server`, `crystal` but its unit tests, `pk`, `flurry`). Reproduce: in a machine with snowglob's
 build, `target/debug/snowglob check`.
 
-## `check.sh fast` fails at clippy on toolchains newer than the pinned one (27 December 2026, fc97ac4)
-
-Only on toolchains newer than the pinned one (packaging/toolchain, 1.97.0): with 1.97.0 the step `clippy` passes on fc97ac4 and on
-d87413a. With rustc 1.100.1 it finds 20 places, new lints of that version (`clippy::chunks_exact_to_as_chunks`, `deprecated` for
-`fetch_update`). Reproduce: `RUSTUP_TOOLCHAIN=$(cat packaging/toolchain) scripts/check.sh fast --only clippy`.
-
 ## `a_program_that_cuts_its_memory_to_pieces_lives` could miss its 40 s limit on a slow host (29 December 2026, main 5c33b720; the limit replaced)
 
 The guest of `crates/base-server/tests/mapped.rs` maps 22 areas of 24 MiB and unmaps every other page until it is refused, about 67,000 calls. It had a fixed limit of 40 s. On a 4-CPU host running as root it took 36 to 40 s and failed in some runs on every commit tried, back to before the watchdog change 2bce97c2; on another 4-CPU host without root it takes about 7 s, on GitHub's ubuntu-latest (4 CPUs, as root) 10 to 13 s in six runs of one commit. A failing run ended at 40.3 s with the guest silent (`...; 40.0 s; ""`). The case now runs until the guest ends and gives up only once the machine has made no system call for 20 s, so a slow host no longer fails it; it still has to end with `ok cuts: ... then refused`. Why the first host is five times slower is not found yet (open). To see it: `cargo test --release -p snowglob-base-server --test mapped a_program_that_cuts_its_memory_to_pieces_lives -- --nocapture`, which prints the time in its line `MAPPED cuts`.
@@ -491,12 +485,6 @@ ended before it wrote its answer, so the test saw no answer, not a wall that gav
 answer. The same test passed in the next whole run (on 3b4eb6f), and three times alone. It is in `snowglob-dome` now
 (`stub::tests`, crates/dome/src/stub.rs). The cause was the test: its child puts a socket on
 descriptors 1 and 6, and when a test beside it held one more descriptor, 6 was the probe's own program. To reproduce it without the repair: `3</dev/null` for the test program.
-
-## The server's tests don't find their programs with cargo 1.100 (27 December 2026, on main d7df8cc)
-
-Under cargo 1.100, whose test programs lie in a new build directory, 113 tests of the server failed on main d7df8cc, all because they
-could not find `examples/fakeserve` and the other programs they start. With the toolchain the repository names (packaging/toolchain,
-1.97.0) all pass. Use that toolchain (`rustup override set 1.97.0` in snowglob/) until the tests look for their programs where cargo puts them.
 
 ## Others
 

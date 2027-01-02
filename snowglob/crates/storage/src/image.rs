@@ -395,7 +395,7 @@ pub mod disk {
             self.room(IN_MEMORY + at + 2 * n + LEAVE)?;
             self.from.0.write_all_at(b, at).map_err(|e| format!("cannot write the files of the image to {}: {e}", self.dir.display()))?;
             let new: Vec<_> =
-                b.chunks_exact(PAGE_SIZE).zip((at..).step_by(PAGE_SIZE)).map(|(p, at)| (at, sum(at, p.try_into().unwrap()))).collect();
+                b.as_chunks::<PAGE_SIZE>().0.iter().zip((at..).step_by(PAGE_SIZE)).map(|(p, at)| (at, sum(at, p))).collect();
             let mut all = self.from.2.write().unwrap_or_else(|e| e.into_inner());
             let first = all.len() as u64;
             all.extend(new);
@@ -430,7 +430,7 @@ pub mod disk {
             match body[0] {
                 COMMIT => (meta, good) = (Some(body[1..].to_vec()), ids.len()),
                 PAGES => {
-                    for (i, p) in body[1..].chunks_exact(8 + PAGE_SIZE).enumerate() {
+                    for (i, p) in body[1..].as_chunks::<{ 8 + PAGE_SIZE }>().0.iter().enumerate() {
                         ids.push(u64::from_le_bytes(p[..8].try_into().unwrap()));
                         let at = at + (HEADER + 1 + i * (8 + PAGE_SIZE) + 8) as u64;
                         places.push((at, sum(at, p[8..].try_into().unwrap())));

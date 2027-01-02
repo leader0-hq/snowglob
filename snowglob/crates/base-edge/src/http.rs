@@ -245,7 +245,7 @@ impl Place {
             || self
                 .of
                 .n
-                .fetch_update(Relaxed, Relaxed, |n| (n < most || snowglob_flake::switch("PK_ANYPLACE").is_ok()).then_some(n + 1))
+                .try_update(Relaxed, Relaxed, |n| (n < most || snowglob_flake::switch("PK_ANYPLACE").is_ok()).then_some(n + 1))
                 .is_ok();
         self.held
     }
