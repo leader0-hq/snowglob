@@ -404,12 +404,17 @@ impl Front {
         let _guard = lock(&self.task_lock);
         for v in views {
             let pending = v.task_pending.load(Relaxed);
+            // Both of one report: threads that route read the link too, and whoever stores what it says holds the sign-ins.
+            let (heard, ack) = {
+                let _whole = lock(&v.logins);
+                (v.task_heard.load(Relaxed), v.task_ack.load(Relaxed))
+            };
             // A report from before the worker read the share names an older one, and says nothing about this one.
-            if pending == 0 || v.task_heard.load(Relaxed) != v.task_sent.load(Relaxed) {
+            if pending == 0 || heard != v.task_sent.load(Relaxed) {
                 continue;
             }
             // Taken, or refused: then it has what it had.
-            if v.task_ack.load(Relaxed) == pending {
+            if ack == pending {
                 v.task_given.store(pending, Relaxed);
             }
             v.task_pending.store(0, Relaxed);
@@ -1143,6 +1148,27 @@ mod tests {
             Some(_) => panic!("a message other than a task share"),
             None => None,
         }
+    }
+
+    /// A report is stored in parts, now also by threads that route (`signed_in`). The split must not take the half that is there for the
+    /// whole: the number of a new share beside the old share reads as a refusal, and its tasks would be given to others while the worker has them.
+    #[test]
+    fn half_a_report_is_no_answer_to_a_share() {
+        let f = task_front(4000);
+        let (v, _worker) = task_view(256, 0);
+        v.task_sent.store(1, Relaxed);
+        v.task_pending.store(384, Relaxed);
+        std::thread::scope(|s| {
+            // As in `hear_some`, with all the time in the world between the two.
+            let logins = lock(&v.logins);
+            v.task_heard.store(1, Relaxed);
+            let split = s.spawn(|| f.split_tasks(std::slice::from_ref(&v)));
+            std::thread::sleep(Duration::from_millis(200));
+            v.task_ack.store(384, Relaxed);
+            drop(logins);
+            split.join().unwrap();
+        });
+        assert!(task_reserved(&v) >= 384, "the worker has 384 tasks, and the front counts {}", task_reserved(&v));
     }
 
     #[test]

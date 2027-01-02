@@ -483,5 +483,6 @@ server starts. `snowglob keys --tenant NAME add LABEL` makes a key; a running se
 Run by root, it goes on as the owner of `DATA`, so the files stay the server's.
 A connection belongs to the tenant of its first request. A key of another tenant on the same connection
 gets 421; repeat the request on a new connection. That holds for signing in to the console too: a connection on which its page was
-loaded without a cookie that counts belongs to no tenant with a key. A cookie that was signed out, has expired or whose key was revoked is
-answered as if there were none, and its tenant's process doesn't see it. Signing out closes the connection.
+loaded without a cookie that counts belongs to no tenant with a key. A cookie that was signed out or whose key was revoked is
+answered as if there were none, and its tenant's process doesn't see it. The same holds for an expired cookie once that process has
+swept its sign-ins, which it does every 10 seconds; until then the cookie may still be handed to it. Signing out closes the connection.
