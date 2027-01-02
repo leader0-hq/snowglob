@@ -33,6 +33,8 @@ pub(crate) fn learn() {
     if let Ok(v) = snowglob_flake::switch("PK_ASK") {
         return ASK.store(v != "0", Relaxed);
     }
+    // PK_CARELESS=1, the control of a test: the child allocates.
+    let careless = snowglob_flake::switch("PK_CARELESS").is_ok();
     // SAFETY: between fork and _exit only plain system calls; the page is shared with nobody else.
     let ends = unsafe {
         let page = libc::mmap(std::ptr::null_mut(), 4096, 3, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0).cast::<i32>();
@@ -41,6 +43,9 @@ pub(crate) fn learn() {
         }
         let pid = libc::fork();
         if pid == 0 {
+            if careless {
+                drop(std::hint::black_box(Box::new(0u8)));
+            }
             // It shares our descriptors, not our memory, and is the only one under the filter.
             let user = libc::syscall(libc::SYS_clone, libc::CLONE_FILES | libc::SIGCHLD, 0, 0, 0, 0);
             if user == 0 {
@@ -420,5 +425,30 @@ mod ends {
             st
         };
         assert_eq!(st, 0, "a refused call was taken for a host that needs no question");
+    }
+}
+
+/// What a child does between `fork` and the program that it becomes, while other threads of ours may hold any lock.
+#[cfg(test)]
+mod after_fork_tests {
+    use super::*;
+    use crate::after_fork;
+    const NAME: &str = "native::enter::after_fork_tests::a_new_process_allocates_nothing_before_its_program";
+
+    #[test]
+    fn a_new_process_allocates_nothing_before_its_program() {
+        if !after_fork::here() {
+            let (ok, said) = after_fork::passed(&mut after_fork::again(NAME));
+            return assert!(ok, "{said}");
+        }
+        let n = after_fork::calls(learn);
+        assert_eq!(n, 0, "calls of the allocator between fork and exec");
+    }
+    /// The control: the child allocates once.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_new_process_that_allocates_is_noticed() {
+        let (ok, said) = after_fork::passed(after_fork::again(NAME).env("PK_CARELESS", "1"));
+        assert!(!ok && said.contains("calls of the allocator between fork and exec"), "{said}");
     }
 }

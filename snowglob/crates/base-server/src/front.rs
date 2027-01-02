@@ -194,9 +194,14 @@ fn spawn(root: &Path, args: &[String], seal: &[u8; 32], tenant: &str) -> io::Res
     let mut c = Command::new("/proc/self/exe");
     c.arg("serve").arg("--worker").arg(tenant).arg("--data").arg(tenant_dir(root, tenant)).args(args);
     let fd = theirs.as_raw_fd();
+    // PK_CARELESS=1, the control of a test: the child allocates.
+    let careless = snowglob_flake::switch("PK_CARELESS").is_ok();
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         c.pre_exec(move || {
+            if careless {
+                drop(std::hint::black_box(Box::new(0u8)));
+            }
             let r = if fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(fd, 3) };
             if r < 0 {
                 Err(io::Error::last_os_error())
@@ -665,6 +670,7 @@ pub fn run(
     args.extend(["--listen".into(), l.local_addr()?.to_string()]);
     let (ours, theirs) = UnixStream::pair()?;
     let seal = random::<32>();
+    snowglob_dome::sandbox::before_fork()?;
     // SAFETY: no other thread runs yet, so the child may do anything that we may.
     match unsafe { libc::fork() } {
         -1 => return Err(io::Error::last_os_error()),
@@ -1499,5 +1505,34 @@ mod tests {
             crate::not_run::not_run("this kernel has no Landlock");
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+/// What a child does between `fork` and the program that it becomes, while other threads of ours may hold any lock.
+#[cfg(test)]
+mod after_fork_tests {
+    use super::*;
+    use crate::after_fork;
+    const NAME: &str = "front::after_fork_tests::a_new_process_allocates_nothing_before_its_program";
+
+    #[test]
+    fn a_new_process_allocates_nothing_before_its_program() {
+        if !after_fork::here() {
+            let (ok, said) = after_fork::passed(&mut after_fork::again(NAME));
+            return assert!(ok, "{said}");
+        }
+        let root = std::env::temp_dir().join(format!("snowglob-fork-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // This program, which doesn't know the arguments of a worker and ends.
+        let n = after_fork::calls(|| _ = spawn(&root, &[], &[0; 32], "a").unwrap().0.wait());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(n, 0, "calls of the allocator between fork and exec");
+    }
+    /// The control: the child allocates once.
+    #[test]
+    #[cfg_attr(not(feature = "hostile"), ignore = "a control, in builds with the feature hostile: check.sh, step controls")]
+    fn a_new_process_that_allocates_is_noticed() {
+        let (ok, said) = after_fork::passed(after_fork::again(NAME).env("PK_CARELESS", "1"));
+        assert!(!ok && said.contains("calls of the allocator between fork and exec"), "{said}");
     }
 }

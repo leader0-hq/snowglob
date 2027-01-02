@@ -58,6 +58,7 @@ pub fn unpack_of(data: &Path) -> PathBuf {
 /// what the starter may do, so giving the starter the whole data directory would give it every
 /// session and template of every tenant too.
 pub fn start(dir: &Path, lax: bool) -> io::Result<()> {
+    snowglob_dome::sandbox::before_fork()?;
     start_with(Path::new("/proc/self/exe"), dir, lax)
 }
 
@@ -107,7 +108,7 @@ pub fn start_with(program: &Path, dir: &Path, lax: bool) -> io::Result<()> {
     let (mut ours, theirs) = UnixStream::pair()?;
     // SAFETY: a plain query.
     let server = unsafe { libc::getpid() };
-    // SAFETY: no other thread runs yet, so the child may do anything that we may, and it ends
+    // SAFETY: no other thread runs yet (`start` has looked), so the child may do anything that we may, and it ends
     // without returning here.
     let pid = match unsafe { libc::fork() } {
         -1 => return Err(io::Error::last_os_error()),

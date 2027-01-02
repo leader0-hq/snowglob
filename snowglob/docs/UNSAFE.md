@@ -54,7 +54,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Kind | What must hold | Where it is checked |
 |---|---|---|
 | Calls of the C library and the kernel (`libc::...`) | pointers name live memory of ours of the length given; structures match the kernel's ABI; a descriptor is open and owned once | mostly by reading; the walls' tests where the call makes a wall (`dome`) |
-| Between `fork` and `exec` | only async-signal-safe calls in the child; or no other thread runs yet | by reading; `the_zygote_gets_nothing_else_of_ours_or_does_not_run`, `the_front_and_the_starter_may_do_only_their_work` |
+| Between `fork` and `exec` | only async-signal-safe calls in the child; or no other thread runs yet | that the child allocates nothing: `a_new_process_allocates_nothing_before_its_program`, one for each such child, with the control `PK_CARELESS`. That no other thread runs: `before_fork` looks, and the server doesn't start otherwise (`a_thread_before_the_first_processes_keeps_the_server_from_starting`). Any other call that isn't async-signal-safe: by reading |
 | The rest of a machine (`at_rest`, `Vm::dup`, `encode`, `decode`, `seal`, `Keep::*`) | no guest of the machine runs or begins while its pages are copied or read | by reading at the callers: `Vm::run` takes the machine by `&mut`, `Smp::host` moves it into the engine for the run (what `Real` holds meanwhile is a stand-in that never ran), a session is reached through its `Mutex<Core>`, and `Cpus::run` returns only when every CPU is parked (`settle`). So no server thread can name a machine that runs, and the server's rows stay by reading. What is checked: a door of the machine (copy, `encode`, `decode` for the base, `seal`, `branch_point`) called on the engine's own machine inside a run, by code that believes it rests, ends the process (`Driven`, `check_rest`; control `PK_COPYRUN`, `a_copy_by_a_thread_that_takes_a_running_machine_for_one_at_rest_ends_it`); `may_copy` ends a copy made on a thread that works for a running machine (`a_copy_beside_a_turn_ends_the_machine`, control `PK_COPYASIDE`); the engine keeps guests out while the host copies (`nobody_runs_while_the_host_copies`) |
 | Frames of the arena (`flake`) | an index comes from `alloc`; a page is written only while its reference count is 1; a page mapped by a confined process is not freed | `fuzz/memmodel` (`threads_share_and_drop_maps`), the unit tests of `flake`, and the book of the native tests with its controls ([verify/book](../verify/book/README.md)) |
 | Guest pages and control pages (`flurry/src/guest.rs`, `place.rs`, `native.rs`) | a piece of memory stays inside one live page; a word of the shared pages is read once and stays inside | the bounds by Kani proofs ([verify/edges](../verify/edges/README.md)), and the Verus proofs of `place.rs` and `pagestate.rs`; that the page is live and, for a write, this machine's alone, mostly by reading |
@@ -65,7 +65,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 5 s on 1 January 2027.
 
 <!-- counts: written by scripts/unsafe-list.py -->
-**516 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 440 by reading only or not settled by reading.
+**517 sites** in 68 files: 76 with a test, a proof or a switch named beside them, 441 by reading only or not settled by reading.
 
 ## crates/base-edge/src/door.rs
 
@@ -140,7 +140,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
 | `hear` | block | `8f41ae59` | a valid descriptor and a buffer of `HEARD` bytes of ours; descriptors sent along are closed by the kernel | by reading only; exercised by `a_worker_that_ends_with_messages_unread_is_gone` |
-| `spawn` | block | `9c99924a` | only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_front_and_the_starter_may_do_only_their_work` |
+| `spawn` | block | `31c8046c` | only async-signal-safe calls between `fork` and `exec` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `starter` | block | `99bd1653` | a child we have not waited for, so its id is still its own | by reading only |
 | `send_frame` | block | `442f1c1b` | a valid descriptor and buffer | by reading only |
 | `send_frame` | block | `407c9a35` | a valid descriptor | by reading only |
@@ -440,7 +440,8 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `pull::die_with` | block | `8760d379` | `prctl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `07205594` | `fcntl` with numbers only | by reading only |
 | `pull::spawn_one` | block | `c5b3ebf1` | `getpid` takes no pointer | by reading only |
-| `pull::spawn_one` | block | `43909ec8` | between `fork` and `exec` only async-signal-safe calls (`prctl`, `getppid`, `dup2`), no allocation | by reading only; exercised by `the_image_helper_keeps_to_its_own` (it can't see a call that isn't async-signal-safe) |
+| `pull::spawn_one` | block | `be024286` | between `fork` and `exec` only `before`, which makes async-signal-safe calls only and allocates nothing | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
+| `pull::before` | block | `9f87527a` | plain calls without pointers (`prctl`, `getppid`, `dup2`), run between `fork` and `exec`: no allocation, also where it fails | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, also for both ways to fail, and whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `pull::high` | block | `db31bbe6` | a valid descriptor; the copy is new and ours | by reading only |
 | `pull::high` | block | `ef3ba456` | `n` is a new descriptor (checked above), owned once | by reading only |
 | `pull::given` | block | `7e2fd4b6` | `stat` is plain numbers, all zeros valid | by reading only |
@@ -478,7 +479,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 | `spawn` | block | `21ec4e7a` | two new descriptors, owned once from here on, and closed on every way out | by reading only |
 | `spawn` | block | `47417d62` | the option is read from `on`, which lives | by reading only |
 | `spawn` | block | `6fbfa3c0` | the child makes only async-signal-safe calls between `fork` and `exec` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
-| `spawn` | block | `62fdb961` | as above; the child ends here, in the program or in `_exit` | by reading only; exercised by `the_zygote_gets_nothing_else_of_ours_or_does_not_run` (it can't see a call that isn't async-signal-safe) |
+| `spawn` | block | `b71d0e8b` | as above; the child ends here, in the program or in `_exit` | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 
 ## crates/flake/src/arena.rs
 
@@ -610,7 +611,7 @@ what that check looks at, and moved to "by reading only" where the check doesn't
 
 | Where | Kind | Mark | Invariant | Checked by |
 |---|---|---|---|---|
-| `learn` | block | `1aed22ba` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | by reading only; exercised by `learning_takes_no_other_error_for_good_news` (it can't see a call that isn't async-signal-safe) |
+| `learn` | block | `aec941f0` | between `fork` and `_exit` the child makes only plain system calls (async-signal-safe); the page is shared with nobody else | by reading only but for the allocator: `a_new_process_allocates_nothing_before_its_program`, whose control (`PK_CARELESS`) allocates once; it can't see another call that isn't async-signal-safe |
 | `Door::anybody` | block | `dfd676eb` | one valid `pollfd` | by reading only |
 | `Door::wait` | block | `f2e11c62` | `n` is the structure of 80 bytes that `SECCOMP_IOCTL_NOTIF_RECV` fills | by reading only; exercised by `a_wait_ends_with_the_process_at_any_moment` |
 | `Door::gone` | block | `9882c177` | one valid `pollfd` | by reading only |

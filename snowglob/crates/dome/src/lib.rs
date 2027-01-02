@@ -2,6 +2,9 @@
 //! which order they go up, and what it gives up. [CONTRACT.md](../CONTRACT.md) says what is promised and to whom; a change here
 //! needs the filter checks (verify/filters) and an attack on the walls, and a change elsewhere doesn't.
 #![deny(unsafe_op_in_unsafe_fn)]
+#[cfg(test)]
+#[path = "../../after_fork.rs"]
+mod after_fork;
 pub mod broker;
 pub mod foreign;
 #[cfg(test)]
